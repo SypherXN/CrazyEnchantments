@@ -40,6 +40,10 @@ final class BleedState {
         return ownerTick >= this.expiresAt;
     }
 
+    long getExpiresAt() {
+        return this.expiresAt;
+    }
+
     double tickDamage(final BleedSettings settings) {
         return settings.tickDamage(this.stacks);
     }

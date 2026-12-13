@@ -93,19 +93,6 @@ public record CreeperArmorSettings(List<Double> reductionPp, double healHp, doub
      * non-decreasing. The returned base never yields more than the target.
      */
     public static double baseForFinal(final double base, final double targetFinal, final DoubleUnaryOperator finalOf) {
-        if (!(targetFinal > 0.0) || !(base > 0.0)) return 0.0;
-        if (finalOf.applyAsDouble(base) <= targetFinal) return base;
-
-        double low = 0.0;
-        double high = base;
-
-        for (int i = 0; i < 40; i++) {
-            final double mid = (low + high) / 2.0;
-
-            if (finalOf.applyAsDouble(mid) <= targetFinal) low = mid;
-            else high = mid;
-        }
-
-        return low;
+        return DamageModifiers.baseForFinal(base, targetFinal, finalOf);
     }
 }

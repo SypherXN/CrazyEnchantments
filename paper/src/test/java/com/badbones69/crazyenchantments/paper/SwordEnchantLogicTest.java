@@ -220,7 +220,7 @@ class SwordEnchantLogicTest {
         assertTrue(source.contains("INVERSION(\"Inversion\", \"Sword\", 4, 2),"), "Inversion must be 4 / +2");
         assertTrue(source.contains("DISINTEGRATE(\"Disintegrate\", \"Sword\", 5, 3),"), "Disintegrate must be 5 / +3");
         assertTrue(source.contains("GREATSWORD(\"Greatsword\", \"Sword\"),"), "Greatsword must have no chance values");
-        assertTrue(source.contains("SHACKLE(\"Shackle\", \"Weapons\", 50, 25),"), "Shackle must be 50 / +25");
+        assertTrue(source.contains("SHACKLE(\"Shackle\", \"Sword-with-Copper\", 50, 25),"), "Shackle must be 50 / +25");
 
         assertChance(yaml, "Double Strike", 5, 3);
         assertChance(yaml, "Inversion", 4, 2);
@@ -250,10 +250,10 @@ class SwordEnchantLogicTest {
         final Map<String, String[]> expected = new HashMap<>();
 
         expected.put("Double Strike", new String[]{"3", "Sword", "Elite"});
-        expected.put("Inversion", new String[]{"4", "Sword", "Elite"});
+        expected.put("Inversion", new String[]{"4", "Sword", "Ultimate"});
         expected.put("Disintegrate", new String[]{"4", "Sword", "Ultimate"});
-        expected.put("Greatsword", new String[]{"5", "Sword", "Elite"});
-        expected.put("Shackle", new String[]{"3", "Weapons", "Elite"});
+        expected.put("Greatsword", new String[]{"5", "Sword", "Unique"});
+        expected.put("Shackle", new String[]{"3", "Sword-with-Copper", "Elite"});
 
         expected.forEach((name, values) -> {
             final String entry = entry(yaml, name);

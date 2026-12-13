@@ -226,9 +226,9 @@ class BowEnchantLogicTest2 {
                         "SNIPER(\"Sniper\", \"Bow\"),"),
                 new Registry("Virus", "Virus", "&7Virus", 4, "Unique", 8, 4,
                         "VIRUS(\"Virus\", \"Bow\", 8, 4),"),
-                new Registry("Teleportation", "Teleportation", "&7Teleportation", 5, "Elite", 8, 4,
+                new Registry("Teleportation", "Teleportation", "&7Teleportation", 5, "Unique", 8, 4,
                         "TELEPORTATION(\"Teleportation\", \"Bow\", 8, 4),"),
-                new Registry("Farcast", "Farcast", "&7Farcast", 5, "Elite", 8, 4,
+                new Registry("Farcast", "Farcast", "&7Farcast", 5, "Unique", 8, 4,
                         "FARCAST(\"Farcast\", \"Bow\", 8, 4),"));
     }
 
@@ -308,7 +308,7 @@ class BowEnchantLogicTest2 {
         final int shoot = bow.indexOf("public void onBowShoot(");
         final String body = bow.substring(shoot, bow.indexOf("\n    }\n", shoot));
 
-        assertTrue(body.contains("SniperSettings.Shot.inFlight(event.getForce()"));
+        assertTrue(body.contains("SniperSettings.Shot.inFlight(shotForce"));
         assertTrue(body.contains("this.drawnShots.put(arrow.getUniqueId()"));
         assertTrue(body.contains("pruneBowState(nowMillis())"), "the shoot path prunes stale state");
         assertTrue(bow.contains("this.drawnShots.values().removeIf"));

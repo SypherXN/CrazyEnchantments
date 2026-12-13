@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class BowUtils {
@@ -47,8 +48,9 @@ public class BowUtils {
     @NotNull
     private final EnchantmentBookSettings enchantmentBookSettings = this.starter.getEnchantmentBookSettings();
 
-    // Sticky Shot
-    private final List<Block> webBlocks = new ArrayList<>();
+    // Sticky Shot. Region threads place and retract webs, so the list is concurrent: a plain
+    // ArrayList can lose entries or throw while growing when two regions touch it at once.
+    private final List<Block> webBlocks = new CopyOnWriteArrayList<>();
 
     // S06: per-shot records are read-mostly and written once at shoot time, so
     // they are keyed by projectile UUID instead of a list that has to be scanned

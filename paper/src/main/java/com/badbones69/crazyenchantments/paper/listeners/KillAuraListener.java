@@ -10,6 +10,7 @@ import com.badbones69.crazyenchantments.paper.controllers.settings.EnchantmentBo
 import com.bgsoftware.wildstacker.api.events.EntityUnstackEvent;
 import com.bgsoftware.wildstacker.api.objects.StackedEntity;
 import org.bukkit.Bukkit;
+import org.bukkit.damage.DamageSource;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
@@ -17,6 +18,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 
@@ -33,13 +35,20 @@ public class KillAuraListener implements Listener {
     private final Methods methods;
     private final EnchantmentBookSettings books;
     private final ConcurrentHashMap<UUID, ConcurrentHashMap<UUID, Long>> recentDamage = new ConcurrentHashMap<>();
+    private final Map<EntityUnstackEvent, BountyIncrease> bountyIncreases = new ConcurrentHashMap<>();
+
+    private record BountyHit(UUID player, UUID mob, DamageSource source, long time) {}
+    private record BountyIncrease(BountyHit hit, int before, int extras) {}
 
     public KillAuraListener(CrazyEnchantments plugin) {
         this.plugin = plugin;
         this.methods = plugin.getStarter().getMethods();
         this.books = plugin.getStarter().getEnchantmentBookSettings();
-        // This sweep only touches UUIDs and timestamps, never entities on another region.
-        plugin.getServer().getGlobalRegionScheduler().runAtFixedRate(plugin, task -> pruneRecentDamage(), 100L, 100L);
+        // The sweep expires records without accessing entities on another region.
+        plugin.getServer().getGlobalRegionScheduler().runAtFixedRate(plugin, task -> {
+            pruneRecentDamage();
+            BountyKillAuraRequests.REQUESTS.prune(System.currentTimeMillis());
+        }, 100L, 100L);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -47,6 +56,9 @@ public class KillAuraListener implements Listener {
         if (event.isAsynchronous()) return;
         if (!(event.getUnstackSource() instanceof Player player)) return;
         if (!Bukkit.isOwnedByCurrentRegion(player)) return;
+
+        final BountyHit hit = findBountyHit(event, player);
+        if (hit != null) this.bountyIncreases.put(event, new BountyIncrease(hit, 0, 0));
 
         final ItemStack item = this.methods.getItemInHand(player);
         final Map<CEnchantment, Integer> enchantments = this.books.getEnchantments(item);
@@ -74,7 +86,48 @@ public class KillAuraListener implements Listener {
         // Roll last so a proc is never spent on a stack with nothing left to take.
         if (!EnchantUtils.isEventActive(CEnchantments.KILL_AURA, player, item, enchantments)) return;
 
+        final int before = event.getAmount();
         event.setAmount(event.getAmount() + extra);
+        if (hit != null) this.bountyIncreases.put(event, new BountyIncrease(hit, before, extra));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onUnstackResolved(EntityUnstackEvent event) {
+        final BountyIncrease increase = this.bountyIncreases.remove(event);
+        if (event.isAsynchronous() || !(event.getUnstackSource() instanceof Player player)
+                || !Bukkit.isOwnedByCurrentRegion(player)) return;
+
+        final BountyHit hit = increase == null ? findBountyHit(event, player) : increase.hit();
+        if (hit == null) return;
+        BountyKillAuraRequests.REQUESTS.record(hit.player(), hit.mob(), hit.source(), hit.time(), event.isCancelled(),
+                increase == null ? 0 : increase.before(), increase == null ? 0 : increase.extras(), event.getAmount());
+    }
+
+    private BountyHit findBountyHit(EntityUnstackEvent event, Player player) {
+        final UUID playerId = player.getUniqueId();
+        final Map<UUID, Long> victims = this.recentDamage.get(playerId);
+        if (victims == null) return null;
+
+        try {
+            final StackedEntity stack = event.getEntity();
+            final LivingEntity mob = stack == null ? null : stack.getLivingEntity();
+            if (mob == null || mob instanceof Player || !Bukkit.isOwnedByCurrentRegion(mob)) return null;
+
+            final UUID mobId = mob.getUniqueId();
+            final Long hitTime = victims.get(mobId);
+            if (hitTime == null || !isRecent(hitTime, System.currentTimeMillis(), RECENT_DAMAGE_WINDOW_MILLIS)) return null;
+
+            final EntityDamageEvent damage = mob.getLastDamageCause();
+            if (damage == null || damage.isCancelled() || !damage.getEntity().getUniqueId().equals(mobId)) return null;
+            final DamageSource source = damage.getDamageSource();
+            if (!(source.getCausingEntity() instanceof Player attacker) || !attacker.getUniqueId().equals(playerId)) return null;
+
+            // WildStacker 2026.3 passes the same source object to the synthetic death. Keep only
+            // the Kill Aura request, not a claim that the extras were actually removed.
+            return new BountyHit(playerId, mobId, source, hitTime);
+        } catch (RuntimeException | LinkageError failure) {
+            return null; // Optional attribution; never affect WildStacker's unstack.
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -104,6 +157,7 @@ public class KillAuraListener implements Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         this.recentDamage.remove(event.getPlayer().getUniqueId());
+        BountyKillAuraRequests.REQUESTS.forget(event.getPlayer().getUniqueId());
     }
 
     private void pruneRecentDamage() {

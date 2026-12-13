@@ -377,3 +377,49 @@ Tinker:
     Planter:
       Items: '20, 1'
       Book: '5, 1'
+    # FORK new enchants, priced by tier: Elite 40, Ultimate 80, Legendary 160 (+1 per level).
+    Magnet:
+      Items: '40, 1'
+      Book: '5, 1'
+    Last Stand:
+      Items: '80, 1'
+      Book: '5, 1'
+    Excavator:
+      Items: '80, 1'
+      Book: '5, 1'
+    Prospector:
+      Items: '80, 1'
+      Book: '5, 1'
+    Bounty:
+      Items: '80, 1'
+      Book: '5, 1'
+    Blight:
+      Items: '160, 1'
+      Book: '5, 1'
+    Overdraw:
+      Items: '80, 1'
+      Book: '5, 1'
+    Straight Shot:
+      Items: '40, 1'
+      Book: '5, 1'
+    Tether:
+      Items: '40, 1'
+      Book: '5, 1'
+    Quickdraw:
+      Items: '80, 1'
+      Book: '5, 1'
+    Bulwark:
+      Items: '40, 1'
+      Book: '5, 1'
+    Undying:
+      Items: '160, 1'
+      Book: '5, 1'
+    Tenacity:
+      Items: '80, 1'
+      Book: '5, 1'
+    Stripper:
+      Items: '40, 1'
+      Book: '5, 1'
+    Wade:
+      Items: '40, 1'
+      Book: '5, 1'

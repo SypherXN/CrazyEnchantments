@@ -21,11 +21,8 @@ public class ReloadCommand extends EnchantCommand {
     @Permission(value = "crazyenchantments.reload", def = PermissionDefault.OP)
     @Syntax("/crazyenchantments reload")
     public void execute(final CommandSender sender) {
-        final Server server = this.plugin.getServer();
-
-        for (final Player player : server.getOnlinePlayers()) {
-            this.crazyManager.backupCEPlayer(player);
-        }
+        // One write of every loaded player and one file save, not one per player.
+        this.crazyManager.backupOnlinePlayers();
 
         this.platform.reload();
 

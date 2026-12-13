@@ -19,7 +19,7 @@ cancelled Heroic/Soul/Mastery scope cut are recorded in
 - **Bow**: Sniper, Unfocus, Arrow Lifesteal, Pacify, Longbow, Eagle Eye, Infernal,
   Explosive, Hellfire, Virus, Teleportation, Farcast
 - **Tools**: Reforged, Fuse, Obsidian Destroyer, Auto Sell
-- **Armor**: Armored, Heavy, Tank, Marksman, Deathbringer, Sticky, Aegis, Clarity,
+- **Armor**: Armored, Heavy, Tank, Marksman, Deathbringer, Aegis, Clarity,
   Arrow Deflect, Hardened, Ragdoll, Ender Walker, Creeper Armor, Metaphysical,
   Angelic, Spirits, Spirit Link, Blood Lust, Lifebloom, Curse, Destruction,
   Plague Carrier, Feign Death
@@ -86,6 +86,35 @@ the GUI settings and prices into the matching existing category sections
 without renaming their keys. To switch to the new keys, migrate the
 `Enchantments.yml` rarity and category entries and the `config.yml`
 category keys together, then enable `Rarity-Format: 2` before reloading.
+
+### Armor tier moves and the removed Sticky enchant
+
+A live `Enchantments.yml` that predates this build still lists the old tiers and
+a now-unused `Sticky` block. Update both the `Rarity:` line and the
+`Categories:` list for each moved armor enchant, then delete the `Sticky:` block;
+the plugin does not edit the file for you.
+
+- `Infestation`, `Molten` → **Simple**
+- `Acid Rain`, `Blizzard`, `Cactus`, `Nursery`, `Tamer` → **Unique**
+- `Protection`, `Leadership`, `Crouch`, `Clarity`, `Aegis` → **Ultimate**
+- `Creeper Armor`, `Heavy`, `Spirits`, `Ninja` → **Elite**
+
+`Sticky` is no longer an enchant. Items and books that still store it keep their
+saved data and load without errors; the enchant simply never activates.
+
+### Armor tier rebalance
+
+A later pass pins ten armor enchants per tier. A live `Enchantments.yml` still
+lists them at their old tiers, so update both the `Rarity:` line and the
+`Categories:` list for each moved enchant:
+
+- `Dodge` → **Legendary**
+- `Clarity`, `Obsidianshield` → **Elite**
+- `Sand Storm`, `Smoke Bomb`, `Heavy`, `Voodoo`, `Frozen`, `Poisoned`, `Creeper Armor` → **Unique**
+- `Cactus`, `Blizzard`, `Intimidate` → **Simple**
+
+Each moved enchant now sits in exactly one category, so replace its whole
+`Categories:` list with the single tier above.
 
 Tinkered books grant Mystery Dust that rolls from 0% to the cap for the book's
 rarity. To adopt the new default caps (1/2/5/10/50), copy

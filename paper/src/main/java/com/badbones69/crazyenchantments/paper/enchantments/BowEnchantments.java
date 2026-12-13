@@ -10,6 +10,7 @@ import com.badbones69.crazyenchantments.paper.api.managers.BowEnchantmentManager
 import com.badbones69.crazyenchantments.paper.api.objects.BowEnchantment;
 import com.badbones69.crazyenchantments.paper.api.objects.CEnchantment;
 import com.badbones69.crazyenchantments.paper.api.objects.EnchantedArrow;
+import com.badbones69.crazyenchantments.paper.api.utils.BlightState;
 import com.badbones69.crazyenchantments.paper.api.utils.BowBlastContext;
 import com.badbones69.crazyenchantments.paper.api.utils.BowUtils;
 import com.badbones69.crazyenchantments.paper.api.utils.DamageModifiers;
@@ -51,7 +52,9 @@ import org.bukkit.entity.Projectile;
 import org.bukkit.entity.Trident;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.Event;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
@@ -59,10 +62,15 @@ import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.entity.EntityRemoveEvent;
 import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
+import org.bukkit.event.player.PlayerToggleSprintEvent;
 import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.Damageable;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -77,6 +85,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -109,7 +118,15 @@ public class BowEnchantments implements Listener {
     private final Map<UUID, Effect> unfocusEffects = new ConcurrentHashMap<>();
     private final Map<EntityDamageByEntityEvent, PendingLifesteal> pendingLifesteal =
             Collections.synchronizedMap(new IdentityHashMap<>());
+    private final Map<EntityDamageByEntityEvent, PendingTether> pendingTether =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private final Map<EntityDamageByEntityEvent, PendingVenom> pendingVenom =
+            Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<UUID, SniperSettings.Shot> drawnShots = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<DrawKey, Long> overdrawDrawStarts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Double> overdrawDamage = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Long> tetherSprintBlockedUntil = new ConcurrentHashMap<>();
+    private final Set<UUID> quickdrawShots = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<UUID, Long> teleportCooldowns = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> farcastCooldowns = new ConcurrentHashMap<>();
     private final Set<UUID> pendingTeleports = ConcurrentHashMap.newKeySet();
@@ -120,6 +137,23 @@ public class BowEnchantments implements Listener {
     };
 
     private record PendingLifesteal(Player shooter, ItemStack bow, int level) {}
+    private record PendingTether(Player shooter, LivingEntity victim, EnchantedArrow arrow) {}
+
+    /**
+     * A Venom proc that already rolled and already added its burst, waiting for
+     * the uncancelled hit to apply its poison. {@code poison} is the finished
+     * effect list, built from the level and potion descriptor read before the
+     * proc's use event ran, so nothing is looked up again at MONITOR after a
+     * reload. {@code virusDeferred} is set by the HIGHEST handler when Virus
+     * has to wait for that poison.
+     */
+    private record PendingVenom(Player shooter, LivingEntity victim, EnchantedArrow arrow, List<PotionEffect> poison,
+                                boolean virusDeferred) {
+        PendingVenom withVirusDeferred() {
+            return new PendingVenom(this.shooter, this.victim, this.arrow, this.poison, true);
+        }
+    }
+    private record DrawKey(UUID player, EquipmentSlot hand) {}
 
     /*
      * Cross-region rule for every bow handler below: an effect runs only when
@@ -129,6 +163,95 @@ public class BowEnchantments implements Listener {
      * written out at each site, never hidden in a helper, so no handler can
      * "apply" while the next one silently does not.
      */
+
+    /**
+     * Quickdraw: a partial draw at or above the level's threshold is scaled to
+     * the velocity of a full draw and marked fully drawn for Sniper. Stage LOW,
+     * before the HIGHEST shot handler.
+     */
+    @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
+    public void onQuickdraw(final EntityShootBowEvent event) {
+        if (!(event.getEntity() instanceof Player player)) return;
+        if (EventUtils.isIgnoredEvent(event) || EventUtils.isIgnoredUUID(player.getUniqueId())) return;
+        if (!(event.getProjectile() instanceof AbstractArrow arrow) || arrow instanceof Trident) return;
+
+        final ItemStack bow = event.getBow();
+
+        if (bow == null || bow.isEmpty()) return;
+
+        final Map<CEnchantment, Integer> enchantments = this.enchantmentBookSettings.getEnchantments(bow);
+        final int level = storedLevel(CEnchantments.QUICKDRAW, enchantments);
+
+        if (level <= 0) return;
+
+        final var settings = TuningConfig.fork().quickdraw();
+        final float force = event.getForce();
+
+        if (!settings.activates(level, force)) return;
+        if (!EnchantUtils.isEventActive(CEnchantments.QUICKDRAW, player, bow, enchantments)) return;
+
+        arrow.setVelocity(arrow.getVelocity().multiply(settings.velocityMultiplier(force)));
+        this.quickdrawShots.add(arrow.getUniqueId());
+    }
+
+    /**
+     * Overdraw starts its clock when the player begins drawing a bow. The shot
+     * handler reads the elapsed hold time, so Quickdraw's early release cannot
+     * satisfy the fully-drawn requirement.
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onBowDrawStart(final PlayerInteractEvent event) {
+        if (event.isCancelled()) return;
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        if (event.useItemInHand() == Event.Result.DENY || event.useInteractedBlock() == Event.Result.DENY) return;
+
+        final EquipmentSlot hand = event.getHand();
+
+        if (hand == null) return;
+
+        final Player player = event.getPlayer();
+        final ItemStack item = player.getInventory().getItem(hand);
+
+        if (item.getType() != Material.BOW) return;
+
+        this.overdrawDrawStarts.put(new DrawKey(player.getUniqueId(), hand), nowMillis());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onBowDrawReset(final PlayerItemHeldEvent event) {
+        this.overdrawDrawStarts.remove(new DrawKey(event.getPlayer().getUniqueId(), EquipmentSlot.HAND));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onBowDrawSwap(final PlayerSwapHandItemsEvent event) {
+        final UUID id = event.getPlayer().getUniqueId();
+
+        this.overdrawDrawStarts.remove(new DrawKey(id, EquipmentSlot.HAND));
+        this.overdrawDrawStarts.remove(new DrawKey(id, EquipmentSlot.OFF_HAND));
+    }
+
+    /**
+     * Tether's re-sprint lock: cancelling the sprint toggle keeps the player at
+     * walking speed for the remaining window. Only new sprint starts are
+     * blocked; the initial stop is applied at the arrow hit.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onSprintToggle(final PlayerToggleSprintEvent event) {
+        if (!event.isSprinting()) return;
+
+        final UUID id = event.getPlayer().getUniqueId();
+        final Long until = this.tetherSprintBlockedUntil.get(id);
+
+        if (until == null) return;
+
+        if (nowMillis() < until) {
+            event.setCancelled(true);
+
+            return;
+        }
+
+        this.tetherSprintBlockedUntil.remove(id, until);
+    }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBowShoot(final EntityShootBowEvent event) {
@@ -156,15 +279,24 @@ public class BowEnchantments implements Listener {
             return;
         }
 
+        // Quickdraw ran at LOW and scaled the arrow to full velocity. Its shot
+        // counts as fully drawn for Sniper and the extra arrows even though the
+        // event force still reports the original partial draw.
+        final boolean quickdraw = this.quickdrawShots.remove(arrow.getUniqueId());
+        final float shotForce = quickdraw ? 1.0f : event.getForce();
+
         // Add the arrow to the list.
         this.bowUtils.addArrow(arrow, bow, enchants);
+
+        final List<AbstractArrow> shotArrows = new ArrayList<>();
+        shotArrows.add(arrow);
 
         // Sniper needs the draw force at the moment of the shot; weak shots never headshot.
         final boolean sniper = storedLevel(CEnchantments.SNIPER, enchants) > 0;
 
         if (sniper) {
             pruneBowState(nowMillis());
-            this.drawnShots.put(arrow.getUniqueId(), SniperSettings.Shot.inFlight(event.getForce(), nowMillis()));
+            this.drawnShots.put(arrow.getUniqueId(), SniperSettings.Shot.inFlight(shotForce, nowMillis()));
         }
 
         // MultiArrow only code below.
@@ -175,11 +307,75 @@ public class BowEnchantments implements Listener {
             for (int i = 1; i <= power; i++) {
                 final AbstractArrow extra = this.bowUtils.spawnArrows(player, arrow, bow);
 
+                shotArrows.add(extra);
+
                 // The draw force belongs to the shot, so the extra arrows headshot too.
-                if (sniper) this.drawnShots.put(extra.getUniqueId(), SniperSettings.Shot.inFlight(event.getForce(), nowMillis()));
+                if (sniper) this.drawnShots.put(extra.getUniqueId(), SniperSettings.Shot.inFlight(shotForce, nowMillis()));
             }
         }
 
+        applyOverdraw(player, bow, enchants, event.getHand(), event.getForce(), shotArrows);
+        applyStraightShot(player, bow, enchants, shotArrows);
+    }
+
+    /**
+     * Overdraw: multiplies the arrow's speed and base damage by the hold ramp.
+     * The fully-drawn hold is measured from the right-click that started the
+     * draw; the original shot force must also be a full draw, so an early
+     * Quickdraw release cannot earn the ramp from wall-clock time alone.
+     */
+    private void applyOverdraw(final Player player, final ItemStack bow, final Map<CEnchantment, Integer> enchantments,
+                               final EquipmentSlot hand, final float originalForce, final List<AbstractArrow> arrows) {
+        final int level = storedLevel(CEnchantments.OVERDRAW, enchantments);
+
+        if (level <= 0 || hand == null) return;
+
+        final Long started = this.overdrawDrawStarts.remove(new DrawKey(player.getUniqueId(), hand));
+
+        if (started == null) return;
+
+        final var settings = TuningConfig.fork().overdraw();
+        final double heldSeconds = (nowMillis() - started) / 1000.0;
+
+        // Use the force the shot really had, not Quickdraw's internal full marker:
+        // a partial release remains a partial release even if its velocity was
+        // scaled to full power.
+        if (originalForce < 0.999f || heldSeconds <= settings.fullDrawSeconds()) return;
+        if (!EnchantUtils.isEventActive(CEnchantments.OVERDRAW, player, bow, enchantments)) return;
+
+        final double speed = settings.speedMultiplier(level, heldSeconds);
+        final double damage = settings.damageMultiplier(level, heldSeconds);
+
+        for (final AbstractArrow arrow : arrows) {
+            arrow.setVelocity(arrow.getVelocity().multiply(speed));
+
+            // AbstractArrow#setDamage is deprecated for removal; the damage
+            // share is applied to the hit event instead, where it is part of
+            // the base every later bow bonus measures from.
+            if (damage > 1.0) this.overdrawDamage.put(arrow.getUniqueId(), damage);
+        }
+    }
+
+    /** Straight Shot: gravity off, removed after the configured flight time. */
+    private void applyStraightShot(final Player player, final ItemStack bow,
+                                   final Map<CEnchantment, Integer> enchantments, final List<AbstractArrow> arrows) {
+        if (storedLevel(CEnchantments.STRAIGHT_SHOT, enchantments) <= 0) return;
+        if (!EnchantUtils.isEventActive(CEnchantments.STRAIGHT_SHOT, player, bow, enchantments)) return;
+
+        final int ticks = TuningConfig.fork().straightShot().maxFlightTicks();
+
+        for (final AbstractArrow arrow : arrows) {
+            arrow.setGravity(false);
+            arrow.setPersistent(false);
+
+            try {
+                arrow.getScheduler().runDelayed(this.plugin, task -> {
+                    if (arrow.isValid()) arrow.remove();
+                }, null, ticks);
+            } catch (final IllegalPluginAccessException ignored) {
+                // The arrow or scheduler is already gone.
+            }
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -250,21 +446,22 @@ public class BowEnchantments implements Listener {
 
             final UUID shooterId = shooter.getUniqueId();
             final UUID directVictim = hitEntity == null ? null : hitEntity.getUniqueId();
+            final var lightning = TuningConfig.fork().lightning();
 
             EventUtils.addIgnoredUUID(shooterId);
 
             try {
-                for (LivingEntity livingEntity : this.methods.getNearbyLivingEntities(2D, enchantedArrow.arrow())) {
+                for (LivingEntity livingEntity : this.methods.getNearbyLivingEntities(lightning.radius(), enchantedArrow.arrow())) {
                     // The arrow's own victim is damaged by the arrow right after this
                     // event; a hit here would burn its i-frames and replace that hit
-                    // with these 5 HP.
+                    // with these HP.
                     if (directVictim != null && directVictim.equals(livingEntity.getUniqueId())) continue;
 
                     if (this.support.isFriendly(shooter, livingEntity)) continue;
                     if (shooterId.equals(livingEntity.getUniqueId())) continue;
 
                     // The real attributed hit: other plugins can still cancel it.
-                    SyntheticHit.damage(shooter, livingEntity, 5D);
+                    SyntheticHit.damage(shooter, livingEntity, lightning.damageHp());
                 }
             } finally {
                 // Never leave the shooter marked for the next, unrelated hit.
@@ -310,15 +507,22 @@ public class BowEnchantments implements Listener {
 
         if (!combat) return;
 
-        // The damage entering this handler is the base the shared outgoing-bonus
-        // budget is measured from; the first CE handler to ask fixes it for the event.
-        final double baseDamage = event.getDamage();
+        // Overdraw's damage share is part of the base every later bonus uses.
+        // Read it up front so a friendly or cancelled hit cannot leave it behind,
+        // but only apply it after the friendly check below.
+        final Double overdraw = this.overdrawDamage.remove(entityArrow.getUniqueId());
 
         final Player shooter = arrowShooter instanceof Player player ? player : null;
 
         // Healing / Teleportation on an ally now run from onLand (the hit), so a cancelled ally hit still
         // procs them; running them here too would double-apply. A friendly victim gets no enemy effects.
         if (this.support.isFriendly(arrowShooter, entity)) return;
+
+        if (overdraw != null && overdraw > 1.0) event.setDamage(event.getDamage() * overdraw);
+
+        // The damage entering this handler is the base the shared outgoing-bonus
+        // budget is measured from; the first CE handler to ask fixes it for the event.
+        final double baseDamage = event.getDamage();
 
         this.bowUtils.spawnWebs(event.getEntity(), enchantedArrow);
 
@@ -330,6 +534,10 @@ public class BowEnchantments implements Listener {
 
         for (BowEnchantment bowEnchantment : this.bowEnchantmentManager.getBowEnchantments()) {
             CEnchantments enchantment = bowEnchantment.getEnchantment();
+
+            // Venom rolled once at LOWEST (onVenomHit); its poison lands in
+            // onVenomResolved. Rolling it here too would be a second proc.
+            if (enchantment == CEnchantments.VENOM) continue;
 
             if (!EnchantUtils.isEventActive(enchantment, arrowShooter, enchantedArrow.bow(), enchantedArrow.enchantments())) continue;
 
@@ -345,7 +553,183 @@ public class BowEnchantments implements Listener {
         if (!eligibleArrowTarget(shooter, entity)) return;
 
         applyHeadshot(drawnShot, entity, shooter, enchantedArrow, event, baseDamage);
-        applyVirus(entity, shooter, enchantedArrow);
+
+        // A pending Venom poison does not exist yet, and Virus extends poison.
+        // That hit's Virus runs in onVenomResolved right after the poison lands,
+        // so it is rolled once and still sees Venom's poison. Without a pending
+        // Venom proc Virus runs here exactly as before.
+        if (!deferVirusToVenom(event)) applyVirus(entity, shooter, enchantedArrow);
+
+        // Tether is a proc, so it waits for the uncancelled MONITOR pass after
+        // Arrow Deflect has had its say.
+        if (storedLevel(CEnchantments.TETHER, enchantedArrow.enchantments()) > 0) {
+            this.pendingTether.put(event, new PendingTether(shooter, entity, enchantedArrow));
+        }
+    }
+
+    /**
+     * Venom's one roll and its burst. LOWEST runs before every other arrow
+     * handler, so the burst is part of the arrow's base damage: Heavy, Valor and
+     * the armor gates (Tenacity LOW, Bulwark NORMAL, Last Stand HIGHEST) all see
+     * the true incoming hit, and Marksman, Overdraw, Sniper and Longbow multiply
+     * it like any other base damage. Nothing changes the damage at MONITOR.
+     *
+     * <p>The roll is made here, once, with the same gates the other bow effects
+     * use at the hit: an ignored event, an untracked arrow, a remote region, a
+     * non-player shooter, disabled combat and an ineligible or friendly victim
+     * are skipped. The burst spends the shared outgoing budget against the
+     * damage before the burst, and nothing is requested without a proc, so a
+     * non-proc never fixes or shrinks that budget. The poison waits in
+     * {@link #pendingVenom} for {@link #onVenomResolved}, so a hit cancelled
+     * after this point never lands, its burst is moot and it gets no poison.
+     * The proc itself is already spent by then, as with every other roll.</p>
+     */
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onVenomHit(final EntityDamageByEntityEvent event) {
+        if (EventUtils.isIgnoredEvent(event)) return;
+        if (!(event.getDamager() instanceof AbstractArrow entityArrow)) return;
+        if (!(event.getEntity() instanceof LivingEntity entity)) return;
+
+        final EnchantedArrow enchantedArrow = this.bowUtils.getEnchantedArrow(entityArrow);
+
+        if (enchantedArrow == null) return;
+
+        // The level and the potion descriptor are read now, before the use event
+        // below runs plugin code: a registry reload during it must not leave this
+        // arrow's enchantment key stale for a later lookup or change the poison.
+        final int level = storedLevel(CEnchantments.VENOM, enchantedArrow.enchantments());
+        final BowEnchantment venom = this.bowEnchantmentManager.getVenom();
+
+        if (level <= 0 || venom == null) return;
+
+        final List<PotionEffect> poison = venomPoison(venom, level);
+
+        // Cross-region rule: same skip as onArrowDamage.
+        if (!Bukkit.isOwnedByCurrentRegion(entityArrow) || !Bukkit.isOwnedByCurrentRegion(entity)) return;
+
+        final Entity arrowShooter = enchantedArrow.getShooter();
+
+        if (!(arrowShooter instanceof Player shooter) || !Bukkit.isOwnedByCurrentRegion(shooter)) return;
+        if (!this.support.isCombatEnabled(entityArrow.getLocation())) return;
+        if (!eligibleArrowTarget(shooter, entity)) return;
+        if (!EnchantUtils.isEventActive(CEnchantments.VENOM, shooter, enchantedArrow.bow(), enchantedArrow.enchantments())) return;
+
+        // The use event can run plugin code that moves a participant; recheck
+        // ownership before the burst and the pending proc touch the hit.
+        if (!Bukkit.isOwnedByCurrentRegion(entityArrow) || !Bukkit.isOwnedByCurrentRegion(entity)
+                || !Bukkit.isOwnedByCurrentRegion(shooter)) return;
+
+        // Intentional existing budget semantics: with a bonus cap configured, the
+        // burst draws first (it is the earliest modifier), so a later Sniper or
+        // Longbow bonus on the same hit gets the remainder.
+        DamageModifiers.applyOutgoingBonus(event, event.getDamage(), BowEnchantmentManager.venomBurstHp(level));
+        this.pendingVenom.put(event, new PendingVenom(shooter, entity, enchantedArrow, poison, false));
+    }
+
+    /** The finished Venom poison for {@code level}: same duration, amplifier = level plus the descriptor's offset. */
+    private static List<PotionEffect> venomPoison(final BowEnchantment venom, final int level) {
+        final List<PotionEffect> poison = new ArrayList<>();
+
+        for (final var effect : venom.getPotionEffects()) {
+            poison.add(new PotionEffect(effect.potionEffect(), effect.duration(),
+                    (venom.isLevelAddedToAmplifier() ? level : 0) + effect.amplifier()));
+        }
+
+        return List.copyOf(poison);
+    }
+
+    private static boolean venomParticipantsOwned(final Player shooter, final LivingEntity victim) {
+        return Bukkit.isOwnedByCurrentRegion(shooter) && Bukkit.isOwnedByCurrentRegion(victim);
+    }
+
+    /** Marks this hit's pending Venom so Virus runs after its poison; false when there is none. */
+    private boolean deferVirusToVenom(final EntityDamageByEntityEvent event) {
+        synchronized (this.pendingVenom) {
+            final PendingVenom pending = this.pendingVenom.get(event);
+
+            if (pending == null) return false;
+
+            this.pendingVenom.put(event, pending.withVirusDeferred());
+
+            return true;
+        }
+    }
+
+    /**
+     * Venom's poison, applied only to a hit that was not cancelled. Registered
+     * explicitly at MONITOR after Arrow Deflect and Feign Death (see
+     * CrazyEnchantments), with cancelled hits included so a cancelled proc is
+     * dropped. Same duration and amplifier as before. When Virus was deferred it
+     * runs here, after the poison, so it can still extend it. This callback
+     * never touches the hit's damage.
+     */
+    public void onVenomResolved(final EntityDamageByEntityEvent event) {
+        final PendingVenom pending = this.pendingVenom.remove(event);
+
+        if (pending == null || event.isCancelled()) return;
+
+        final Player shooter = pending.shooter();
+        final LivingEntity victim = pending.victim();
+
+        // Ownership first: no entity state is read until all three are ours.
+        if (!venomParticipantsOwned(shooter, victim) || !Bukkit.isOwnedByCurrentRegion(event.getDamager())) return;
+        if (!victim.isValid() || victim.isDead()) return;
+
+        // The poison was finished at the roll; nothing is looked up again here.
+        for (final PotionEffect effect : pending.poison()) {
+            victim.addPotionEffect(effect);
+
+            // Adding an effect calls other plugins, which may move a participant.
+            if (!venomParticipantsOwned(shooter, victim) || !victim.isValid() || victim.isDead()) return;
+        }
+
+        if (pending.virusDeferred()) applyVirus(victim, shooter, pending.arrow());
+    }
+
+    /**
+     * Tether's resolution pass. Registered explicitly at MONITOR after Arrow
+     * Deflect and Feign Death, so a cancelled hit can neither stop a sprint nor
+     * roll the chance and fire its use event.
+     */
+    public void onTetherResolved(final EntityDamageByEntityEvent event) {
+        final PendingTether pending = this.pendingTether.remove(event);
+
+        if (pending == null) return;
+        if (event.isCancelled() || !(event.getFinalDamage() > 0.0)) return;
+
+        final Player shooter = pending.shooter();
+        final LivingEntity victim = pending.victim();
+
+        if (!shooter.isOnline() || !victim.isValid() || victim.isDead()) return;
+        if (!Bukkit.isOwnedByCurrentRegion(shooter) || !Bukkit.isOwnedByCurrentRegion(victim)) return;
+
+        applyTether(victim, shooter, pending.arrow());
+    }
+
+    /**
+     * Tether: a player victim is stopped and, when configured, cannot start
+     * sprinting again for the short window. Mobs get Slowness instead, because
+     * they have no sprint toggle to block.
+     */
+    private void applyTether(final LivingEntity victim, final Player shooter, final EnchantedArrow enchantedArrow) {
+        final int level = activeLevel(CEnchantments.TETHER, shooter, enchantedArrow.bow(), enchantedArrow.enchantments());
+
+        if (level <= 0) return;
+
+        final var settings = TuningConfig.fork().tether();
+        final int ticks = settings.durationTicks(level);
+
+        if (victim instanceof Player player) {
+            player.setSprinting(false);
+
+            if (settings.blockReSprint()) {
+                this.tetherSprintBlockedUntil.put(player.getUniqueId(), nowMillis() + ticks * 50L);
+            }
+
+            return;
+        }
+
+        victim.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, ticks, settings.mobSlownessAmplifier()));
     }
 
     /**
@@ -449,7 +833,7 @@ public class BowEnchantments implements Listener {
                         return;
                     }
 
-                    ally.setHealth(Math.min(max.getValue(), ally.getHealth() + heal));
+                    ally.setHealth(Math.min(max.getValue(), ally.getHealth() + BlightState.reduced(ally, heal)));
                 }, null);
             } catch (final Throwable ignored) {
                 // The ally was removed or the scheduler is shutting down.
@@ -745,7 +1129,7 @@ public class BowEnchantments implements Listener {
         final double health = player.getHealth();
         final double dealt = Math.min(finalDamage, target.getHealth());
         final double healed = TuningConfig.arrowLifesteal().healedHealth(health, maxHealth.getValue(), dealt);
-        if (healed > health) player.setHealth(healed);
+        if (healed > health) player.setHealth(health + BlightState.reduced(player, healed - health));
     }
 
     private void applyUnfocus(final UUID targetId, final int level, final long now) {
@@ -764,6 +1148,11 @@ public class BowEnchantments implements Listener {
             this.drawnShots.values().removeIf(shot -> shot.expired(now, TuningConfig.sniper().forceTtlMillis()));
             this.teleportCooldowns.values().removeIf(last -> now - last >= TuningConfig.teleportation().cooldownMillis());
             this.farcastCooldowns.values().removeIf(last -> now - last >= TuningConfig.farcast().cooldownMillis());
+            this.tetherSprintBlockedUntil.values().removeIf(until -> now >= until);
+            final var overdraw = TuningConfig.fork().overdraw();
+            final long drawTtl = Math.min(60_000L, Math.max(1_000L,
+                    (long) Math.ceil((overdraw.fullDrawSeconds() + overdraw.rampSeconds()) * 1000.0)));
+            this.overdrawDrawStarts.values().removeIf(start -> now - start >= drawTtl);
             // Keep a recent window even across logout so reconnecting does not reset the limit.
             this.hellfireWindows.values().removeIf(window -> window.expired(now));
         }
@@ -826,7 +1215,11 @@ public class BowEnchantments implements Listener {
      */
     @EventHandler(priority = EventPriority.MONITOR)
     public void onProjectileRemoved(final EntityRemoveEvent event) {
-        if (event.getEntity() instanceof AbstractArrow arrow) this.bowUtils.removeArrow(arrow.getUniqueId());
+        if (event.getEntity() instanceof AbstractArrow arrow) {
+            this.bowUtils.removeArrow(arrow.getUniqueId());
+            this.quickdrawShots.remove(arrow.getUniqueId());
+            this.overdrawDamage.remove(arrow.getUniqueId());
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

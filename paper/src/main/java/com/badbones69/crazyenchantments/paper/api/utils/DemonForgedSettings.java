@@ -1,7 +1,7 @@
 package com.badbones69.crazyenchantments.paper.api.utils;
 
 /**
- * DemonForged: sword and axe enchant with the existing chance system (10% + 5%
+ * DemonForged: sword enchant with the existing chance system (10% + 5%
  * per level). A proc wears one random worn armor piece of a player victim by
  * {@code durabilityPoints} points, each point going through the normal wear
  * rules (Unbreaking, Reforged). The point count ships at 1, which is what the

@@ -44,28 +44,35 @@ public class WingsUtils {
     private static final WingsManager wingsManager = starter.getWingsManager();
 
     public static void startWings() {
-        if (!wingsManager.isWingsEnabled()) wingsManager.endWingsTask();
+        if (!wingsManager.isWingsEnabled()) {
+            wingsManager.endWingsTask();
+            return;
+        }
 
         wingsManager.setWingsTask(new FoliaScheduler(plugin, Scheduler.async_scheduler, TimeUnit.MILLISECONDS) {
             @Override
             public void run() {
+                if (!wingsManager.isCloudsEnabled()) return;
+
                 for (UUID uuid : wingsManager.getFlyingPlayers()) {
                     final Player player = server.getPlayer(uuid);
 
-                    if (player == null) return;
+                    if (player == null) {
+                        wingsManager.removeFlyingPlayer(uuid);
+                        continue;
+                    }
 
-                    new FoliaScheduler(plugin, null, player) {
-                        @Override
-                        public void run() {
-                            if (player.isFlying() && player.getEquipment().getBoots() != null && settings.getEnchantments(player.getEquipment().getBoots()).containsKey(CEnchantments.WINGS.getEnchantment())) {
-                                final Location location = player.getLocation().subtract(0, .25, 0);
+                    player.getScheduler().run(plugin, scheduled -> {
+                        if (player.isFlying() && player.getEquipment().getBoots() != null && settings.getEnchantments(player.getEquipment().getBoots()).containsKey(CEnchantments.WINGS.getEnchantment())) {
+                            final Location location = player.getLocation().subtract(0, .25, 0);
 
-                                if (wingsManager.isCloudsEnabled()) player.getWorld().spawnParticle(Particle.CLOUD, location, 100, .25, 0, .25, 0);
-                            }
+                            if (wingsManager.isCloudsEnabled()) player.getWorld().spawnParticle(Particle.CLOUD, location, 100, .25, 0, .25, 0);
                         }
-                    }.runNextTick();
+                    }, null);
                 }
             }
+        // ponytail: 1-tick cadence keeps the original cloud density; the waste removed here is the
+        // per-player-per-tick FoliaScheduler allocation and the dead `return` on a null player.
         }.runAtFixedRate(50L, 50L));
     }
 

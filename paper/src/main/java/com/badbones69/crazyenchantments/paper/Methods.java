@@ -42,8 +42,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
 public class Methods {
@@ -82,8 +82,7 @@ public class Methods {
     }
 
     public int getRandomNumber(int min, int max) {
-        Random random = new Random();
-        return min + random.nextInt(max - min);
+        return min + ThreadLocalRandom.current().nextInt(max - min);
     }
 
     public boolean hasPermission(CommandSender sender, String perm, boolean toggle) {
@@ -203,9 +202,7 @@ public class Methods {
     public boolean randomPicker(int min, int max) {
         if (max <= min || max <= 0) return true;
 
-        Random random = new Random();
-
-        int chance = 1 + random.nextInt(max);
+        int chance = 1 + ThreadLocalRandom.current().nextInt(max);
         return chance <= min;
     }
 
@@ -213,9 +210,7 @@ public class Methods {
         if (max == min) {
             return max;
         } else {
-            Random random = new Random();
-
-            return min + random.nextInt(max - min);
+            return min + ThreadLocalRandom.current().nextInt(max - min);
         }
     }
 
@@ -392,6 +387,9 @@ public class Methods {
             final Location entityLocation = entity.getLocation();
 
             if (!this.support.isCombatEnabled(entityLocation)) continue;
+            // A blast reaches into neighbouring regions; an entity this region does not own
+            // is skipped instead of having damage, velocity or removal applied from here.
+            if (!Bukkit.isOwnedByCurrentRegion(entity)) continue;
 
             if (entity.getType() == EntityType.ITEM) { //todo() why?
                 entity.remove();
@@ -438,6 +436,9 @@ public class Methods {
             final Location entityLocation = entity.getLocation();
 
             if (!this.support.isCombatEnabled(entityLocation)) continue;
+            // A blast reaches into neighbouring regions; an entity this region does not own
+            // is skipped instead of having damage, velocity or removal applied from here.
+            if (!Bukkit.isOwnedByCurrentRegion(entity)) continue;
 
             if (entity.getType() == EntityType.ITEM) { //todo() why?
                 entity.remove();
@@ -484,21 +485,28 @@ public class Methods {
     }
 
     public void entityEvent(@NotNull Player damager, @NotNull LivingEntity entity, @NotNull EntityDamageEvent damageByEntityEvent) {
+        final UUID damagerId = damager.getUniqueId();
+
         EventUtils.addIgnoredEvent(damageByEntityEvent);
-        EventUtils.addIgnoredUUID(damager.getUniqueId());
+        EventUtils.addIgnoredUUID(damagerId);
 
-        this.pluginManager.callEvent(damageByEntityEvent);
+        // A throw here (another plugin, or a cross-region entity under Folia) must never leave
+        // the attacker marked: an ignored UUID silently disables every one of their enchants.
+        try {
+            this.pluginManager.callEvent(damageByEntityEvent);
 
-        final boolean isCancelled = damageByEntityEvent.isCancelled();
+            if (damageByEntityEvent.isCancelled()) return;
+            if (!Bukkit.isOwnedByCurrentRegion(entity)) return;
 
-        final Location location = entity.getLocation();
+            final Location location = entity.getLocation();
 
-        if (!isCancelled && this.support.isCombatEnabled(location) && !this.support.isFriendly(damager, entity)) {
-            entity.damage(5D);
+            if (this.support.isCombatEnabled(location) && !this.support.isFriendly(damager, entity)) {
+                entity.damage(5D);
+            }
+        } finally {
+            EventUtils.removeIgnoredEvent(damageByEntityEvent);
+            EventUtils.removeIgnoredUUID(damagerId);
         }
-
-        EventUtils.removeIgnoredEvent(damageByEntityEvent);
-        EventUtils.removeIgnoredUUID(damager.getUniqueId());
     }
 
     public Entity lightning(@NotNull LivingEntity entity) {
@@ -581,14 +589,23 @@ public class Methods {
      */
     public boolean playerBreakBlock(@NotNull Player player, @NotNull Block block, @NotNull ItemStack tool, boolean hasDrops, @Nullable Consumer<BlockDropItemEvent> dropEventHook) {
         // My favorite chain of methods I created. Feel free to ask if there are problems. -TDL
+        // A break only ever happens on the block's own region; anywhere else doing the
+        // work would throw instead of leaving the block alone.
+        if (!Bukkit.isOwnedByCurrentRegion(block.getLocation())) return true;
+
         BlockBreakEvent blockBreak = new BlockBreakEvent(block, player);
         Collection<ItemStack> dropItems = !tool.isEmpty() ? block.getDrops(tool, player) : block.getDrops();
         if (dropItems.isEmpty()) blockBreak.setDropItems(false);
         blockBreak.setExpToDrop(getXPThroughNMS(block, tool));
 
         EventUtils.addIgnoredEvent(blockBreak);
-        this.plugin.getServer().getPluginManager().callEvent(blockBreak);
-        EventUtils.removeIgnoredEvent(blockBreak);
+
+        try {
+            this.plugin.getServer().getPluginManager().callEvent(blockBreak);
+        } finally {
+            // A listener that throws must not leave the event in the ignored set.
+            EventUtils.removeIgnoredEvent(blockBreak);
+        }
 
         if (blockBreak.isCancelled()) return true;
 
@@ -642,11 +659,17 @@ public class Methods {
      * @return The amount of xp the block would drop when broken by that item.
      */
     private int getXPThroughNMS(@NotNull Block block, @NotNull ItemStack item) { // When it breaks, you can not blame me as I was left unsupervised. -TDL
-        CraftBlock cb = (CraftBlock) block;
+        // A Paper update that moves these internals must degrade to no XP, not take
+        // every mass break down with it.
+        try {
+            CraftBlock cb = (CraftBlock) block;
 
-        net.minecraft.world.level.block.state.BlockState iWorldblockdata = cb.getBlockState();
-        net.minecraft.world.level.block.Block worldBlock = iWorldblockdata.getBlock();
-        net.minecraft.world.item.ItemStack nmsItem = CraftItemStack.asNMSCopy(item);
-        return worldBlock.getExpDrop(iWorldblockdata, cb.getLevel().getMinecraftWorld(), cb.getPosition(), nmsItem, true);
+            net.minecraft.world.level.block.state.BlockState iWorldblockdata = cb.getBlockState();
+            net.minecraft.world.level.block.Block worldBlock = iWorldblockdata.getBlock();
+            net.minecraft.world.item.ItemStack nmsItem = CraftItemStack.asNMSCopy(item);
+            return worldBlock.getExpDrop(iWorldblockdata, cb.getLevel().getMinecraftWorld(), cb.getPosition(), nmsItem, true);
+        } catch (final LinkageError | RuntimeException exception) {
+            return 0;
+        }
     }
 }

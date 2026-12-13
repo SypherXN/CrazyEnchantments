@@ -516,12 +516,12 @@ class AxeEnchantLogicTest {
 
         expected.put("Pummel", new String[]{"3", "Elite"});
         expected.put("Cleave", new String[]{"7", "Ultimate"});
-        expected.put("Arrow Break", new String[]{"6", "Ultimate"});
+        expected.put("Arrow Break", new String[]{"6", "Elite"});
         expected.put("Blacksmith", new String[]{"5", "Elite"});
         expected.put("Anti Gank", new String[]{"4", "Elite"});
-        expected.put("Barbarian", new String[]{"4", "Elite"});
+        expected.put("Barbarian", new String[]{"4", "Ultimate"});
         expected.put("Insanity", new String[]{"8", "Ultimate"});
-        expected.put("Rogue", new String[]{"3", "Legendary"});
+        expected.put("Rogue", new String[]{"3", "Ultimate"});
 
         expected.forEach((name, values) -> {
             final String entry = entry(yaml, name);

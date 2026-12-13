@@ -93,6 +93,8 @@ public class CurrencyAPI {
      * Debits currency, returning false on rejection and propagating errors with an unknown outcome.
      */
     public boolean withdrawCurrency(Player player, Currency currency, int amount) {
+        if (currency == null || amount < 0) return false;
+
         return switch (currency) {
             case VAULT -> this.starter.getVaultSupport().getVault().withdrawPlayer(player, amount).transactionSuccess();
             case XP_LEVEL -> {
@@ -177,6 +179,9 @@ public class CurrencyAPI {
      * @return True if they have enough to buy it or false if they don't.
      */
     public boolean canBuy(Player player, Currency currency, int cost) {
+        // A negative price would otherwise pass for anyone and pay them on debit.
+        if (currency == null || cost < 0) return false;
+
         return getCurrency(player, currency) >= cost;
     }
     

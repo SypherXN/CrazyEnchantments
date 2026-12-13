@@ -7,6 +7,7 @@ import com.badbones69.crazyenchantments.paper.api.utils.McMMOXpLogic;
 import com.badbones69.crazyenchantments.paper.api.utils.McMMOXpSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.TuningConfig;
 import com.badbones69.crazyenchantments.paper.controllers.settings.EnchantmentBookSettings;
+import com.badbones69.crazyenchantments.paper.enchantments.EnchantMaterialRules;
 import com.gmail.nossr50.datatypes.experience.XPGainReason;
 import com.gmail.nossr50.datatypes.skills.PrimarySkillType;
 import com.gmail.nossr50.events.experience.McMMOPlayerXpGainEvent;
@@ -75,6 +76,8 @@ public final class McMMOExperienceListener implements Listener {
 
     private int levelInHand(final CEnchantment key, final ItemStack item) {
         if (item == null || item.isEmpty() || !key.canEnchantItem(item)) return 0;
+        if (key == CEnchantments.SKILLING.getEnchantment() && !EnchantMaterialRules.isTool(item.getType())) return 0;
+        if (key == CEnchantments.TRAINING.getEnchantment() && !McMMOXpLogic.isTrainingWeapon(item.getType().name())) return 0;
 
         // getLevel unboxes null if the item has only unrelated CE enchants.
         return this.books.getEnchantments(item).getOrDefault(key, 0);

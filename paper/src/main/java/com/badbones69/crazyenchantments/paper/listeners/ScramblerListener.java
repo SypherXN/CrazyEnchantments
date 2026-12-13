@@ -28,8 +28,8 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ScramblerListener implements Listener {
 
@@ -47,7 +47,9 @@ public class ScramblerListener implements Listener {
     @NotNull
     private final EnchantmentBookSettings enchantmentBookSettings = this.starter.getEnchantmentBookSettings();
 
-    private final HashMap<Player, ScheduledTask> roll = new HashMap<>();
+    // Roll tasks are keyed by player but touched from different regions, so the
+    // map has to tolerate concurrent players.
+    private final ConcurrentHashMap<Player, ScheduledTask> roll = new ConcurrentHashMap<>();
 
     private ItemBuilder scramblerItem;
     private ItemBuilder pointer;
@@ -184,6 +186,8 @@ public class ScramblerListener implements Listener {
 
                     } else if (this.time > 60) { // Just in case the cancel fails.
                         cancel();
+
+                        roll.remove(player);
                     }
                 }
             }
@@ -214,8 +218,12 @@ public class ScramblerListener implements Listener {
         }
 
         ItemStack newBook = this.enchantmentBookSettings.getNewScrambledBook(book);
-        newBook.setType(ColorUtils.getRandomPaneColor().getMaterial());
-        inv.setItem(9, newBook);
+
+        // Unknown or removed enchant: the row still shifts, slot 9 just keeps its face.
+        if (newBook != null) {
+            newBook.setType(ColorUtils.getRandomPaneColor().getMaterial());
+            inv.setItem(9, newBook);
+        }
 
         for (int amount = 0; amount < 8; amount++) {
             inv.setItem(amount + 10, items.get(amount));

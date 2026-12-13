@@ -5,14 +5,15 @@ import org.bukkit.event.Event;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.inventory.ItemStack;
 
-import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class EventUtils {
-    
-    private static final Set<Event> ignoredEvents = new HashSet<>();
-    private static final Set<UUID> ignoredUUIDs = new HashSet<>();
+
+    // Region threads add and remove these concurrently under Folia.
+    private static final Set<Event> ignoredEvents = ConcurrentHashMap.newKeySet();
+    private static final Set<UUID> ignoredUUIDs = ConcurrentHashMap.newKeySet();
     
     public static Set<Event> getIgnoredEvents() {
         return ignoredEvents;

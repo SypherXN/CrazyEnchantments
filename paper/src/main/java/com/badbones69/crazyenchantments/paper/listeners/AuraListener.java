@@ -84,7 +84,8 @@ public class AuraListener implements Listener {
 
                     if (enchantmentEnum == null) return;
                     final double radius = settings.auras().get(enchantmentEnum.getName()).radius();
-                    if (nearbyByRadius.computeIfAbsent(radius, value -> getNearbyPlayers(player, value)).contains(other)) {
+                    if (radius == settings.maxAuraRadius()
+                            || nearbyByRadius.computeIfAbsent(radius, value -> getNearbyPlayers(player, value)).contains(other)) {
                         this.plugin.getServer().getPluginManager().callEvent(new AuraActiveEvent(other, player, enchantmentEnum, level));
                     }
 

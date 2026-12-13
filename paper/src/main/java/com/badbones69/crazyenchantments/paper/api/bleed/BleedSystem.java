@@ -58,7 +58,7 @@ public final class BleedSystem implements Listener {
         final BleedLease lease = LEASES.get(victim.getUniqueId());
 
         return lease == null || lease.victim != victim || lease.stopRequested
-                || lease.settings != TuningConfig.bleed() || lease.state.isExpired(lease.ownerTick) ? 0 : lease.state.getStacks();
+                || lease.settings != TuningConfig.bleed() || lease.state.isExpired(Bukkit.getCurrentTick()) ? 0 : lease.state.getStacks();
     }
 
     /**
@@ -88,11 +88,12 @@ public final class BleedSystem implements Listener {
 
         try {
             if (lease.stopRequested) return;
-            lease.state.addStacks(stacks, settings.stackCap(), settings.durationTicks(), lease.ownerTick);
+            final long now = Bukkit.getCurrentTick();
+            lease.state.addStacks(stacks, settings.stackCap(), settings.durationTicks(), now);
             lease.state.setSource(source.getUniqueId());
             applySlow(victim, lease.state, settings);
 
-            if (lease.task == null) start(lease);
+            if (lease.task == null) scheduleNext(lease, now);
         } catch (final Throwable throwable) {
             plugin().getLogger().log(Level.WARNING, "Could not apply Bleed for " + victimId, throwable);
             cleanup(lease);
@@ -127,36 +128,77 @@ public final class BleedSystem implements Listener {
         }
     }
 
-    private static void start(@NotNull final BleedLease lease) {
-        lease.task = lease.scheduler.runAtFixedRate(plugin(), scheduled -> tick(lease), () -> retire(lease), 1L, 1L);
-        if (lease.task == null) cleanup(lease);
+    /**
+     * Arms one shot for the next event that can actually do something: either the
+     * next damage tick or the deadline, whichever is sooner. Server ticks are
+     * absolute, so no idle wakeups are spent between events.
+     */
+    private static void scheduleNext(@NotNull final BleedLease lease, final long now) {
+        final long cadence = Math.max(1, lease.settings.cadenceTicks());
+
+        // Unset only on a fresh lease. A refresh of an existing cadence keeps its
+        // phase, exactly as the old fixed-rate run did.
+        if (lease.nextDamageTick <= 0L) lease.nextDamageTick = now + cadence;
+
+        final long target = Math.min(lease.nextDamageTick, lease.state.getExpiresAt());
+        final long delay = Math.max(1L, target - now);
+
+        try {
+            lease.task = lease.scheduler.runDelayed(plugin(), scheduled -> tick(lease), () -> retire(lease), delay);
+        } catch (final Throwable throwable) {
+            plugin().getLogger().log(Level.WARNING, "Could not schedule Bleed for " + lease.victimId, throwable);
+            cleanupOnOwner(lease);
+
+            return;
+        }
+
+        if (lease.task == null) cleanupOnOwner(lease);
     }
 
     private static void tick(@NotNull final BleedLease lease) {
+        lease.task = null;
+
         if (LEASES.get(lease.victimId) != lease || lease.stopRequested || lease.settings != TuningConfig.bleed()) {
             cleanupOnOwner(lease);
             return;
         }
 
-        final long now = ++lease.ownerTick;
+        final long now = Bukkit.getCurrentTick();
+        final BleedSettings settings = lease.settings;
 
         try {
-            if (now == lease.nextDamageTick) {
-                lease.nextDamageTick += lease.settings.cadenceTicks();
+            // A late shot (region lag) still deals the tick once, then advances the
+            // cadence past now so the following shot lands on the next slot.
+            if (lease.nextDamageTick > 0L && now >= lease.nextDamageTick) {
+                lease.nextDamageTick += Math.max(1, settings.cadenceTicks());
+                if (lease.nextDamageTick <= now) lease.nextDamageTick = now + Math.max(1, settings.cadenceTicks());
+
                 final LivingEntity victim = lease.victim;
+
                 if (victim.isDead() || !victim.isValid()) {
                     cleanupOnOwner(lease);
                     return;
                 }
-                applySlow(victim, lease.state, lease.settings);
-                dealTick(lease, victim, lease.settings);
+
+                applySlow(victim, lease.state, settings);
+                dealTick(lease, victim, settings);
             }
         } catch (final Throwable throwable) {
             plugin().getLogger().log(Level.WARNING, "Bleed tick failed for " + lease.victimId, throwable);
         } finally {
+            if (lease.stopRequested || LEASES.get(lease.victimId) != lease) {
+                cleanupOnOwner(lease);
+                return;
+            }
+
             // A cadence exactly at the deadline is the final tick. Damage or its
             // listeners can move the victim, so terminal cleanup rechecks ownership.
-            if (lease.state.isExpired(now)) cleanup(lease);
+            if (lease.state.isExpired(now)) {
+                cleanup(lease);
+                return;
+            }
+
+            scheduleNext(lease, now);
         }
     }
 
@@ -354,7 +396,6 @@ public final class BleedSystem implements Listener {
         private final BleedState state = new BleedState();
 
         private volatile boolean stopRequested;
-        private volatile long ownerTick;
         private long nextDamageTick;
         private ScheduledTask task;
 
@@ -363,7 +404,9 @@ public final class BleedSystem implements Listener {
             this.scheduler = victim.getScheduler();
             this.victim = victim;
             this.settings = settings;
-            this.nextDamageTick = settings.cadenceTicks();
+            // Absolute tick of the next damage; 0 means "not armed yet" and is
+            // resolved against Bukkit.getCurrentTick() when the first shot is set.
+            this.nextDamageTick = 0L;
         }
     }
 }

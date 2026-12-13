@@ -172,7 +172,7 @@ class ArmorEnchantLogicTest3 {
         final String source = read(JAVA + "api/enums/CEnchantments.java");
         final String yaml = read("src/main/resources/Enchantments.yml");
         checkEnchant(source, yaml, "ANGELIC", "Angelic", "Armor", "Ultimate", 5, 6, 3);
-        checkEnchant(source, yaml, "SPIRITS", "Spirits", "Armor", "Ultimate", 10, 4, 1);
+        checkEnchant(source, yaml, "SPIRITS", "Spirits", "Armor", "Elite", 10, 4, 1);
         checkEnchant(source, yaml, "SPIRIT_LINK", "Spirit Link", "Chestplate", "Elite", 5, 10, 5);
         checkEnchant(source, yaml, "LIFEBLOOM", "Lifebloom", "Leggings", "Unique", 5, 10, 5);
     }

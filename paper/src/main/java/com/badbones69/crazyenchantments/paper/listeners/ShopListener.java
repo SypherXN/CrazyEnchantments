@@ -105,57 +105,58 @@ public class ShopListener implements Listener {
         }
 
         for (ShopOption option : ShopOption.values()) {
-            if (option.isInGUI() && item.isSimilar(option.getItem())) {
-                // If the option is buy-able then it check to see if they player can buy it and take the money.
+            if (!option.isInGUI() || !item.isSimilar(option.getItem())) continue;
 
-                if (option.isBuyable()) {
-                    if (this.methods.isInventoryFull(player)) return;
+            if (option.isBuyable() && this.methods.isInventoryFull(player)) return;
 
-                    if (option.getCurrency() != null && player.getGameMode() != GameMode.CREATIVE) {
-                        if (this.currencyAPI.canBuy(player, option)) {
-                            this.currencyAPI.takeCurrency(player, option);
-                        } else {
-                            String needed = String.valueOf(option.getCost() - this.currencyAPI.getCurrency(player, option.getCurrency()));
-                            this.methods.switchCurrency(player, option.getCurrency(), "%Money_Needed%", "%XP%", needed);
-                            return;
-                        }
-                    }
+            // Every refusal is decided before money moves: a denied permission or a
+            // disabled feature used to be paid for and then dropped.
+            switch (option) {
+                case GKITZ -> {
+                    if (!this.methods.hasPermission(player, "gkitz", true)) return;
+
+                    if (!this.crazyManager.isGkitzEnabled()) return;
                 }
 
-                switch (option) {
-                    case GKITZ -> {
-                        if (!this.methods.hasPermission(player, "gkitz", true)) return;
-
-                        if (!this.crazyManager.isGkitzEnabled()) return;
-
-                        MenuManager.openKitsMenu(player);
-                    }
-
-                    case BLACKSMITH -> {
-                        if (!this.methods.hasPermission(player, "blacksmith", true)) return;
-
-                        MenuManager.openBlackSmithMenu(player);
-                    }
-
-                    case TINKER -> {
-                        if (!this.methods.hasPermission(player, "tinker", true)) return;
-
-                        MenuManager.openTinkererMenu(player);
-                    }
-
-                    case INFO -> MenuManager.openInfoMenu(player);
-                    case PROTECTION_CRYSTAL -> player.getInventory().addItem(this.protectionCrystalSettings.getCrystal());
-                    case SCRAMBLER -> player.getInventory().addItem(this.scramblerListener.getScramblers());
-                    case SUCCESS_DUST -> player.getInventory().addItem(Dust.SUCCESS_DUST.getDust());
-                    case DESTROY_DUST -> player.getInventory().addItem(Dust.DESTROY_DUST.getDust());
-                    case BLACK_SCROLL -> player.getInventory().addItem(Scrolls.BLACK_SCROLL.getScroll());
-                    case WHITE_SCROLL -> player.getInventory().addItem(Scrolls.WHITE_SCROLL.getScroll());
-                    case TRANSMOG_SCROLL -> player.getInventory().addItem(Scrolls.TRANSMOG_SCROLL.getScroll());
-                    case SLOT_CRYSTAL -> player.getInventory().addItem(this.slotCrystalListener.getSlotCrystal());
+                case BLACKSMITH -> {
+                    if (!this.methods.hasPermission(player, "blacksmith", true)) return;
                 }
 
-                return;
+                case TINKER -> {
+                    if (!this.methods.hasPermission(player, "tinker", true)) return;
+                }
+
+                default -> {
+                }
             }
+
+            if (option.isBuyable() && option.getCurrency() != null && player.getGameMode() != GameMode.CREATIVE) {
+                if (!this.currencyAPI.canBuy(player, option)) {
+                    String needed = String.valueOf(option.getCost() - this.currencyAPI.getCurrency(player, option.getCurrency()));
+                    this.methods.switchCurrency(player, option.getCurrency(), "%Money_Needed%", "%XP%", needed);
+                    return;
+                }
+
+                // Nothing is handed over when the debit does not go through.
+                if (!this.currencyAPI.tryTakeCurrency(player, option.getCurrency(), option.getCost())) return;
+            }
+
+            switch (option) {
+                case GKITZ -> MenuManager.openKitsMenu(player);
+                case BLACKSMITH -> MenuManager.openBlackSmithMenu(player);
+                case TINKER -> MenuManager.openTinkererMenu(player);
+                case INFO -> MenuManager.openInfoMenu(player);
+                case PROTECTION_CRYSTAL -> player.getInventory().addItem(this.protectionCrystalSettings.getCrystal());
+                case SCRAMBLER -> player.getInventory().addItem(this.scramblerListener.getScramblers());
+                case SUCCESS_DUST -> player.getInventory().addItem(Dust.SUCCESS_DUST.getDust());
+                case DESTROY_DUST -> player.getInventory().addItem(Dust.DESTROY_DUST.getDust());
+                case BLACK_SCROLL -> player.getInventory().addItem(Scrolls.BLACK_SCROLL.getScroll());
+                case WHITE_SCROLL -> player.getInventory().addItem(Scrolls.WHITE_SCROLL.getScroll());
+                case TRANSMOG_SCROLL -> player.getInventory().addItem(Scrolls.TRANSMOG_SCROLL.getScroll());
+                case SLOT_CRYSTAL -> player.getInventory().addItem(this.slotCrystalListener.getSlotCrystal());
+            }
+
+            return;
         }
     }
 

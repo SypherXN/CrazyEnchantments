@@ -21,6 +21,7 @@ import com.badbones69.crazyenchantments.paper.api.utils.AutoSellSupport;
 import com.badbones69.crazyenchantments.paper.api.utils.ProcNotify;
 import com.badbones69.crazyenchantments.paper.api.utils.ProcTest;
 import com.badbones69.crazyenchantments.paper.enchantments.PickaxeEnchantments;
+import com.badbones69.crazyenchantments.paper.enchantments.ShovelEnchantments;
 import com.badbones69.crazyenchantments.paper.enchantments.SwordEnchantments;
 import com.badbones69.crazyenchantments.paper.enchantments.ToolEnchantments;
 import com.badbones69.crazyenchantments.paper.listeners.AuraListener;
@@ -127,7 +128,6 @@ public class CrazyEnchantments extends JavaPlugin {
         this.pluginManager.registerEvents(new DustControlListener(), this);
 
         this.pluginManager.registerEvents(new BlackSmithMenu.BlackSmithListener(), this);
-        this.pluginManager.registerEvents(new KitsMenu.KitsListener(), this);
         this.pluginManager.registerEvents(new TinkererMenu.TinkererListener(), this);
         this.pluginManager.registerEvents(new BaseMenu.InfoMenuListener(), this);
 
@@ -165,6 +165,7 @@ public class CrazyEnchantments extends JavaPlugin {
         final BowEnchantments bow = new BowEnchantments();
         this.pluginManager.registerEvents(bow, this);
         this.pluginManager.registerEvents(new HoeEnchantments(), this);
+        this.pluginManager.registerEvents(new ShovelEnchantments(), this);
         this.pluginManager.registerEvents(new ShackleListener(), this);
 
         if (Bukkit.getPluginManager().isPluginEnabled("WildStacker")) {
@@ -193,13 +194,32 @@ public class CrazyEnchantments extends JavaPlugin {
         this.pluginManager.registerEvent(EntityDamageEvent.class, feignDeath, EventPriority.MONITOR, (listener, event) -> {
             if (event instanceof EntityDamageEvent hit && hit.isCancelled()) feignDeath.clearDamage(hit);
         }, this, false);
+        // Bulwark already reduced the hit at NORMAL; commit its cooldown only now
+        // that Feign Death's final cancel has been decided.
+        this.pluginManager.registerEvent(EntityDamageEvent.class, this.armorEnchantments, EventPriority.MONITOR, (listener, event) -> {
+            if (event instanceof EntityDamageEvent hit) this.armorEnchantments.onBulwarkResolved(hit);
+        }, this, false);
+        // Undying must see the final damage after the bow splash fold, Creeper
+        // Armor's folded-splash reduction and Feign Death's cancel, but still
+        // before lifesteal resolves below.
+        this.pluginManager.registerEvent(EntityDamageEvent.class, this.armorEnchantments, EventPriority.MONITOR, (listener, event) -> {
+            if (event instanceof EntityDamageEvent hit) this.armorEnchantments.onUndying(hit);
+        }, this, true);
+        // Tether must not proc on a hit Arrow Deflect or Feign Death cancelled.
+        this.pluginManager.registerEvent(EntityDamageByEntityEvent.class, bow, EventPriority.MONITOR, (listener, event) -> {
+            if (event instanceof EntityDamageByEntityEvent hit) bow.onTetherResolved(hit);
+        }, this, false);
+        // Venom's poison lands only on a hit nobody cancelled. Its burst was already
+        // added at LOWEST; this pass never changes damage and also drops a cancelled proc.
+        this.pluginManager.registerEvent(EntityDamageByEntityEvent.class, bow, EventPriority.MONITOR, (listener, event) -> {
+            if (event instanceof EntityDamageByEntityEvent hit) bow.onVenomResolved(hit);
+        }, this, false);
         // Run even on cancelled hits to consume their pending lifesteal without healing.
         this.pluginManager.registerEvent(EntityDamageByEntityEvent.class, bow, EventPriority.MONITOR, (listener, event) -> {
             if (event instanceof EntityDamageByEntityEvent hit) bow.onArrowLifestealResolved(hit);
         }, this, false);
 
         this.pluginManager.registerEvents(new ProtectionCrystalListener(), this);
-        this.pluginManager.registerEvents(new FireworkDamageListener(), this);
         this.pluginManager.registerEvents(new AuraListener(), this);
 
         this.pluginManager.registerEvents(new LostBookController(), this);

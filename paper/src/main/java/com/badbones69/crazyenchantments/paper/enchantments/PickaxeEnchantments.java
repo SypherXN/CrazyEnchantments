@@ -4,6 +4,7 @@ import com.badbones69.crazyenchantments.paper.CrazyEnchantments;
 import com.badbones69.crazyenchantments.paper.Methods;
 import com.badbones69.crazyenchantments.paper.Starter;
 import com.badbones69.crazyenchantments.paper.api.CrazyManager;
+import com.badbones69.crazyenchantments.paper.api.economy.Currency;
 import com.badbones69.crazyenchantments.paper.api.enums.CEnchantments;
 import com.badbones69.crazyenchantments.paper.api.enums.keys.FileKeys;
 import com.badbones69.crazyenchantments.paper.api.events.MassBlockBreakEvent;
@@ -20,6 +21,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.entity.ExperienceOrb;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -43,6 +45,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.IntConsumer;
 
 public class PickaxeEnchantments implements Listener {
 
@@ -61,7 +65,8 @@ public class PickaxeEnchantments implements Listener {
     @NotNull
     private final EnchantmentBookSettings enchantmentBookSettings = this.starter.getEnchantmentBookSettings();
 
-    private final Map<Player, HashMap<Block, BlockFace>> blocks = new ConcurrentHashMap<>();
+    // Keyed by UUID so a click that never becomes a break cannot pin a Player.
+    private final Map<UUID, HashMap<Block, BlockFace>> blocks = new ConcurrentHashMap<>();
     private final ToolEnchantLogic.DigAttempts<UUID, Block> obsidianAttempts = new ToolEnchantLogic.DigAttempts<>();
     private final ThreadLocal<ToolEnchantLogic.FuseBinding<BlockDropItemEvent, Block>> blastSmelting = new ThreadLocal<>();
     /** The block the player actually mined, set only while Detonate breaks its blocks on this thread. */
@@ -119,6 +124,7 @@ public class PickaxeEnchantments implements Listener {
     @EventHandler
     public void onObsidianQuit(PlayerQuitEvent event) {
         this.obsidianAttempts.clear(event.getPlayer().getUniqueId());
+        this.blocks.remove(event.getPlayer().getUniqueId());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -134,7 +140,7 @@ public class PickaxeEnchantments implements Listener {
 
         HashMap<Block, BlockFace> blockFace = new HashMap<>();
         blockFace.put(block, event.getBlockFace());
-        this.blocks.put(player, blockFace);
+        this.blocks.put(player.getUniqueId(), blockFace);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -144,7 +150,7 @@ public class PickaxeEnchantments implements Listener {
         Player player = event.getPlayer();
         Block initialBlock = event.getBlock();
         if (!Bukkit.isOwnedByCurrentRegion(player) || !Bukkit.isOwnedByCurrentRegion(initialBlock.getLocation())) return;
-        final Map<Block, BlockFace> clicked = this.blocks.get(player);
+        final Map<Block, BlockFace> clicked = this.blocks.get(player.getUniqueId());
         final BlockFace face = clicked == null ? null : clicked.get(initialBlock);
         if (face == null) return;
         ItemStack currentItem = this.methods.getItemInHand(player);
@@ -158,7 +164,7 @@ public class PickaxeEnchantments implements Listener {
         // TODO(reload-durability-settings): load both Blast and VeinMiner Full-Durability flags in the shared reload hook.
         boolean damage = FileKeys.CONFIG.getConfiguration().getBoolean("Settings.EnchantmentOptions.Blast-Full-Durability", true);
         Set<Block> blockList = getBlocks(initialBlock.getLocation(), face, level - 1);
-        this.blocks.remove(player);
+        this.blocks.remove(player.getUniqueId());
 
         blockList.removeIf(block -> !Bukkit.isOwnedByCurrentRegion(block.getLocation()));
         if (massBlockBreakCheck(player, blockList)) return;
@@ -174,8 +180,12 @@ public class PickaxeEnchantments implements Listener {
         try {
             for (Block block : blockList) {
                 if (!Bukkit.isOwnedByCurrentRegion(block.getLocation())) continue;
-                if (block.isEmpty() || !crazyManager.getBlastBlockList().contains(block.getType())) continue;
+                // The break clears the material, so the roll has to read it first.
+                final Material type = block.getType();
+                if (block.isEmpty() || !crazyManager.getBlastBlockList().contains(type)) continue;
                 if (breakBlastBlock(player, block, currentItem, blockList, fuse)) continue;
+                // One Prospector roll per block Detonate really broke; a vetoed break returned above.
+                rollProspector(player, type, currentItem, enchantments, xp -> dropProspectorXp(block, xp));
                 if (damage) this.methods.removeDurability(currentItem, player, enchantments);
             }
         } finally {
@@ -316,17 +326,70 @@ public class PickaxeEnchantments implements Listener {
         event.setExpToDrop(event.getExpToDrop() + (enchants.get(CEnchantments.EXPERIENCE.getEnchantment()) + 2));
     }
 
+    /**
+     * Prospector: a chance on an ore or stone break to add bonus XP and pay a Vault
+     * reward. The manual break rolls here; Detonate cancels this event and breaks its
+     * blocks itself, so it rolls once per block it broke through {@link #rollProspector}.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onProspector(BlockBreakEvent event) {
+        final Player player = event.getPlayer();
+        final Block block = event.getBlock();
+
+        if (SyntheticHit.isBleedTick() || EventUtils.isIgnoredEvent(event)) return;
+        if (!Bukkit.isOwnedByCurrentRegion(player) || !Bukkit.isOwnedByCurrentRegion(block.getLocation())) return;
+        final Material type = block.getType();
+        if (!isProspectorBlock(type)) return;
+
+        final ItemStack item = this.methods.getItemInHand(player);
+        final Map<CEnchantment, Integer> enchants = this.enchantmentBookSettings.getEnchantments(item);
+
+        rollProspector(player, type, item, enchants, xp -> event.setExpToDrop(event.getExpToDrop() + xp));
+    }
+
+    /**
+     * One Prospector activation for one block: the same chance roll and the same payout
+     * for a manual break and a block Detonate broke. The XP is handed back to the caller
+     * so a cancelled Detonate break never pays and the callers keep their own XP path.
+     */
+    private void rollProspector(final Player player, final Material type, final ItemStack item,
+                                final Map<CEnchantment, Integer> enchants, final IntConsumer xpPayout) {
+        if (SyntheticHit.isBleedTick() || !isProspectorBlock(type)) return;
+
+        if (!EnchantUtils.isEventActive(CEnchantments.PROSPECTOR, player, item, enchants)) return;
+
+        final var settings = TuningConfig.fork().prospector();
+        final int xp = settings.xpMin() + ThreadLocalRandom.current().nextInt(Math.max(0, settings.xpMax() - settings.xpMin()) + 1);
+        final int money = settings.moneyMin() + ThreadLocalRandom.current().nextInt(Math.max(0, settings.moneyMax() - settings.moneyMin()) + 1);
+
+        if (xp > 0) xpPayout.accept(xp);
+
+        if (money > 0) this.starter.getCurrencyAPI().tryGiveCurrency(player, Currency.VAULT, money);
+    }
+
+    private void dropProspectorXp(final Block block, final int xp) {
+        block.getWorld().spawn(block.getLocation(), ExperienceOrb.class).setExperience(xp);
+    }
+
+    private boolean isProspectorBlock(final Material material) {
+        return isOreBlock(material)
+                || material == Material.STONE
+                || material == Material.DEEPSLATE
+                || material == Material.NETHERRACK;
+    }
+
     private HashSet<Block> getOreBlocks(Location loc, int amount, int maxBlocks) {
         HashSet<Block> blocks = new HashSet<>(Set.of(loc.getBlock()));
         HashSet<Block> newestBlocks = new HashSet<>(Set.of(loc.getBlock()));
 
         int depth = 0;
 
-        while (depth < amount && (maxBlocks == 0 || blocks.size() < maxBlocks)) {
+        // An empty frontier means the vein stopped growing; the remaining depths can never add a block.
+        while (depth < amount && (maxBlocks == 0 || blocks.size() < maxBlocks) && !newestBlocks.isEmpty()) {
             HashSet<Block> tempBlocks = new HashSet<>();
 
             for (Block block1 : newestBlocks) {
-                for (Block block : getSurroundingBlocks(block1.getLocation())) {
+                for (Block block : getSurroundingBlocks(block1)) {
                     if (!blocks.contains(block) && isOreBlock(block.getType())) tempBlocks.add(block);
                     if (maxBlocks != 0 && blocks.size() + tempBlocks.size() == maxBlocks) {
                         blocks.addAll(tempBlocks);
@@ -344,16 +407,17 @@ public class PickaxeEnchantments implements Listener {
         return blocks;
     } 
     
-    private HashSet<Block> getSurroundingBlocks(Location loc) {
+    private HashSet<Block> getSurroundingBlocks(Block block) {
+        // Same six neighbours, added in the same order, without cloning a Location per neighbour.
         HashSet<Block> locations = new HashSet<>();
-        
-        locations.add(loc.clone().add(0,1,0).getBlock());
-        locations.add(loc.clone().add(0,-1,0).getBlock());
-        locations.add(loc.clone().add(1,0,0).getBlock());
-        locations.add(loc.clone().add(-1,0,0).getBlock());
-        locations.add(loc.clone().add(0,0,1).getBlock());
-        locations.add(loc.clone().add(0,0,-1).getBlock());
-        
+
+        locations.add(block.getRelative(BlockFace.UP));
+        locations.add(block.getRelative(BlockFace.DOWN));
+        locations.add(block.getRelative(BlockFace.EAST));
+        locations.add(block.getRelative(BlockFace.WEST));
+        locations.add(block.getRelative(BlockFace.SOUTH));
+        locations.add(block.getRelative(BlockFace.NORTH));
+
         return locations;
     }
 

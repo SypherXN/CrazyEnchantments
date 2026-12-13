@@ -62,6 +62,29 @@ public class CrazyPlatform {
         this.fileManager.addFile(this.dataPath.resolve("support.yml"), FileType.YAML)
                 .refresh(false);
 
+        // Re-adding every YAML the plugin reads is what makes /ce reload pick up
+        // on-disk edits. Data.yml is runtime state and is deliberately left alone;
+        // the cooldowns in memory are backed up before a reload runs.
+        try {
+            for (final FileKeys key : List.of(
+                    FileKeys.CONFIG,
+                    FileKeys.BLOCKLIST,
+                    FileKeys.HEADMAP,
+                    FileKeys.ENCHANTMENTS,
+                    FileKeys.GKITZ,
+                    FileKeys.MESSAGES,
+                    FileKeys.ENCHANTMENT_TYPES,
+                    FileKeys.TINKER
+            )) {
+                key.addFile();
+            }
+        } catch (final RuntimeException exception) {
+            this.fusion.log(Level.WARNING, "Failed to refresh a configuration file on reload.", exception);
+        }
+
+        // support.yml decides the vanish provider, so the choice is remade.
+        this.support.init();
+
         loadExamples();
     }
 

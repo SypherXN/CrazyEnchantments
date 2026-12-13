@@ -3,6 +3,7 @@ package com.badbones69.crazyenchantments.paper.listeners;
 import com.badbones69.crazyenchantments.paper.CrazyEnchantments;
 import com.badbones69.crazyenchantments.paper.api.enums.CEnchantments;
 import com.badbones69.crazyenchantments.paper.api.objects.CEnchantment;
+import com.badbones69.crazyenchantments.paper.api.utils.BlightState;
 import com.badbones69.crazyenchantments.paper.api.utils.BowBlastContext;
 import com.badbones69.crazyenchantments.paper.api.utils.EnchantUtils;
 import com.badbones69.crazyenchantments.paper.api.utils.TuningConfig;
@@ -152,7 +153,7 @@ public class DefensiveArmorListener implements Listener {
         final double health = wearer.getHealth();
         final long now = System.nanoTime();
         final UUID id = wearer.getUniqueId();
-        final double heal = TuningConfig.enderWalker().healAmount(level, this.lastEnderHeal.get(id), now, health, maxHealth);
+        final double heal = BlightState.reduced(wearer, TuningConfig.enderWalker().healAmount(level, this.lastEnderHeal.get(id), now, health, maxHealth));
         if (heal <= 0.0) return;
 
         wearer.setHealth(Math.min(maxHealth, health + heal));

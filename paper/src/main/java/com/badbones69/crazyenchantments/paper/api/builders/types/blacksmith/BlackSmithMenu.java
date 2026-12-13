@@ -137,7 +137,12 @@ public class BlackSmithMenu extends InventoryBuilder {
                                 CurrencyAPI currencyAPI = this.plugin.getStarter().getCurrencyAPI();
 
                                 if (currencyAPI.canBuy(player, currency, result.getCost())) {
-                                    currencyAPI.takeCurrency(player, currency, result.getCost());
+                                    // No result item when the debit does not go through.
+                                    if (!currencyAPI.tryTakeCurrency(player, currency, result.getCost())) {
+                                        playSound(player, this.villagerNo);
+
+                                        return;
+                                    }
                                 } else {
                                     String needed = String.valueOf(result.getCost() - currencyAPI.getCurrency(player, currency));
 

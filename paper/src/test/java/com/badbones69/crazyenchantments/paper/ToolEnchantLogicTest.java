@@ -1,15 +1,21 @@
 package com.badbones69.crazyenchantments.paper;
 
 import com.badbones69.crazyenchantments.paper.api.utils.ToolEnchantLogic;
+import com.badbones69.crazyenchantments.paper.enchantments.EnchantMaterialRules;
+import org.bukkit.Material;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,13 +45,31 @@ class ToolEnchantLogicTest {
     }
 
     @Test
-    void newTypeIsExactlyTheWeaponAndToolUnion() throws IOException {
+    void shippedSetsAreExactAndRuntimeLimitsMatchEvenWithoutServerConfig() throws IOException {
         var types = section(yaml("Enchantment-Types.yml"), "Types");
-        var expected = new HashSet<Object>(materials(types, "Weapons"));
-        expected.addAll(materials(types, "Tool"));
-        var actual = materials(types, "Weapons-and-Tools");
-        assertEquals(expected, new HashSet<>(actual));
-        assertEquals(expected.size(), actual.size());
+        var tiers = List.of("WOODEN", "STONE", "COPPER", "IRON", "GOLDEN", "DIAMOND", "NETHERITE");
+        var swords = items(tiers, "SWORD");
+        var weapons = items(tiers, "AXE", "SWORD");
+        weapons.add("BOW");
+        var tools = items(tiers, "AXE", "PICKAXE", "SHOVEL");
+        var weaponsAndTools = new HashSet<>(weapons);
+        weaponsAndTools.addAll(tools);
+        var armor = items(List.of("LEATHER", "CHAINMAIL", "IRON", "GOLDEN", "DIAMOND", "NETHERITE"),
+                "HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS");
+        armor.add("TURTLE_HELMET");
+        var damaged = new HashSet<>(weaponsAndTools);
+        damaged.addAll(armor);
+
+        assertMaterials(types, "Tool", tools);
+        assertMaterials(types, "Weapons", weapons);
+        assertMaterials(types, "Weapons-and-Tools", weaponsAndTools);
+        assertMaterials(types, "Armor", armor);
+        assertMaterials(types, "Damaged-Items", damaged);
+        assertMaterials(types, "Sword-with-Copper", swords);
+        assertEquals(swords, runtimeMaterials(EnchantMaterialRules::isSword));
+        assertEquals(tools, runtimeMaterials(EnchantMaterialRules::isTool));
+        assertEquals(weaponsAndTools, runtimeMaterials(EnchantMaterialRules::isWeaponOrTool));
+        assertEquals(damaged, runtimeMaterials(EnchantMaterialRules::isRepairableGear));
     }
 
     @Test
@@ -59,16 +83,47 @@ class ToolEnchantLogicTest {
             var index = (int) display.get("Slot") - 1;
             assertTrue(positions.add(index), "collision at inventory index " + index);
         }
-        assertEquals(9, positions.size(), "one page per piece");
+        assertEquals(10, positions.size(), "one page per piece");
     }
 
     @Test
     void reforgedChecksTheWornStacksIdentityInEitherHandBeforeRolling() throws IOException {
         var wear = between(source(TOOLS), "public static boolean preventsWear(", "public void onPlayerClick(");
-        assertInOrder(wear, "DataComponentTypes.UNBREAKABLE", "reforged.canEnchantItem(item)",
+        assertInOrder(wear, "DataComponentTypes.UNBREAKABLE", "EnchantMaterialRules.isWeaponOrTool(item.getType())",
+                "reforged.canEnchantItem(item)",
                 "ToolEnchantLogic.isHeldStack(", "CraftItemStack.unwrap(item)",
                 "getItemInMainHand()", "getItemInOffHand()", "EnchantUtils.isEventActive(");
         assertFalse(wear.contains("getArmorContents"));
+    }
+
+    @Test
+    void legacyEnchantDataCannotBypassTheMaterialChecks() throws IOException {
+        for (String toolEnchant : List.of("Telepathy", "Haste", "Oxygenate", "Magnet", "Skilling")) {
+            assertEquals("Tool", enchant(toolEnchant).get("Enchantment-Type"), toolEnchant);
+        }
+        assertEquals("Damaged-Items", enchant("Hell Forged").get("Enchantment-Type"));
+        var tools = source(TOOLS);
+        assertInOrder(between(tools, "public void onTelepathy(", "private void updateEffects("),
+                "isTool(tool.getType())", "isToolEnchantActive(CEnchantments.TELEPATHY", "event.setCancelled(true)");
+        assertInOrder(between(tools, "private void updateEffects(", "public void onMagnetJoin("),
+                "isTool(item.getType())", "isToolEnchantActive(CEnchantments.HASTE", "isToolEnchantActive(CEnchantments.OXYGENATE",
+                "key.canEnchantItem(item)", "EnchantUtils.isEventActive(enchant");
+        assertInOrder(between(tools, "private void ensureMagnet(", "private void tickMagnet("), "!hasMagnet(player)", "runAtFixedRate(");
+        assertInOrder(between(tools, "private void tickMagnet(", "private boolean hasMagnet("),
+                "!hasMagnet(player)", "getNearbyEntities(");
+        assertInOrder(between(tools, "private boolean hasMagnet(", "private void stopMagnet("),
+                "isTool(item.getType())", "magnet.canEnchantItem(item)", "containsKey(magnet)");
+
+        var armor = source("tasks/processors/ArmorProcessor.java");
+        assertInOrder(armor, "useHellForge(player, armor,", "useHellForge(player, inv.getItemInMainHand()",
+                "useHellForge(player, inv.getItemInOffHand()", "private void useHellForge(", "isRepairableGear(item.getType())",
+                "hellForged.canEnchantItem(item)", "isMoveEventActive(CEnchantments.HELLFORGED", "setDurability(");
+
+        var combat = between(source("enchantments/AxeEnchantments.java"), "public void onPlayerDamage(", "private static int levelOf(");
+        assertInOrder(combat, "methods.getItemInHand(damager)", "DEMONFORGED.getEnchantment()", "isDirectMelee(event)",
+                "isSword(item.getType())", "demonForged.canEnchantItem(item)",
+                "isEventActive(CEnchantments.DEMONFORGED", "removeDurability(armorItem, player)");
+        assertFalse(combat.contains("getItemInOffHand()"));
     }
 
     @Test
@@ -183,6 +238,24 @@ class ToolEnchantLogicTest {
 
     private static List<?> materials(Map<?, ?> types, String name) {
         return (List<?>) section(types, name).get("Enchantable-Items");
+    }
+
+    private static Set<String> items(List<String> tiers, String... families) {
+        var result = new HashSet<String>();
+        for (String tier : tiers) {
+            for (String family : families) result.add(tier + "_" + family);
+        }
+        return result;
+    }
+
+    private static void assertMaterials(Map<?, ?> types, String type, Set<String> expected) {
+        var actual = materials(types, type);
+        assertEquals(expected, new HashSet<>(actual), type);
+        assertEquals(expected.size(), actual.size(), type + " has duplicate materials");
+    }
+
+    private static Set<String> runtimeMaterials(Predicate<Material> eligible) {
+        return Arrays.stream(Material.values()).filter(eligible).map(Material::name).collect(Collectors.toSet());
     }
 
     private static Map<?, ?> yaml(String name) throws IOException {

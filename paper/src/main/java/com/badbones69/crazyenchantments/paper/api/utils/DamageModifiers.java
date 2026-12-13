@@ -4,6 +4,7 @@ import org.bukkit.event.entity.EntityDamageEvent;
 
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.function.DoubleUnaryOperator;
 import java.util.function.Supplier;
 
 /**
@@ -201,6 +202,31 @@ public final class DamageModifiers {
         final double configured = perLevel >= 0.0 && perLevel <= 3.0 ? perLevel : 1.0;
 
         return Math.max(0.0, damage - (3.0 - configured) * level);
+    }
+
+    /**
+     * Finds the base damage whose resulting <em>final</em> damage is
+     * {@code targetFinal}. Bukkit recomputes armor and absorption from the base
+     * damage, and that is neither linear nor proportional, so scaling the base
+     * by the wanted factor would not remove the wanted share. {@code finalOf}
+     * maps a candidate base damage to the final damage it produces; it must be
+     * non-decreasing. The returned base never yields more than the target.
+     */
+    public static double baseForFinal(final double base, final double targetFinal, final DoubleUnaryOperator finalOf) {
+        if (!(targetFinal > 0.0) || !(base > 0.0)) return 0.0;
+        if (finalOf.applyAsDouble(base) <= targetFinal) return base;
+
+        double low = 0.0;
+        double high = base;
+
+        for (int i = 0; i < 40; i++) {
+            final double mid = (low + high) / 2.0;
+
+            if (finalOf.applyAsDouble(mid) <= targetFinal) low = mid;
+            else high = mid;
+        }
+
+        return low;
     }
 
     /**

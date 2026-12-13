@@ -55,6 +55,10 @@ public final class McMMOXpLogic {
         return TRAINING_SKILLS.contains(skill);
     }
 
+    public static boolean isTrainingWeapon(final String material) {
+        return material != null && (material.endsWith("_SWORD") || material.endsWith("_AXE") || material.equals("BOW"));
+    }
+
     public static int heldLevel(final int mainHandLevel, final int offHandLevel, final int configuredMaxLevel) {
         return Math.max(0, Math.min(configuredMaxLevel, Math.max(mainHandLevel, offHandLevel)));
     }

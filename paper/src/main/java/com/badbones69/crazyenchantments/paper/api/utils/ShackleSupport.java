@@ -4,6 +4,7 @@ import com.badbones69.crazyenchantments.paper.CrazyEnchantments;
 import com.badbones69.crazyenchantments.paper.api.enums.CEnchantments;
 import com.badbones69.crazyenchantments.paper.api.objects.CEnchantment;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Material;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -64,7 +65,14 @@ public final class ShackleSupport {
             @NotNull final ItemStack weapon,
             @NotNull final Map<CEnchantment, Integer> enchantments
     ) {
-        return isSpawnerMob(victim) && EnchantUtils.isEventActive(CEnchantments.SHACKLE, wielder, weapon, enchantments);
+        final CEnchantment shackle = CEnchantments.SHACKLE.getEnchantment();
+        return isSword(weapon.getType())
+                && shackle != null && shackle.canEnchantItem(weapon)
+                && isSpawnerMob(victim) && EnchantUtils.isEventActive(CEnchantments.SHACKLE, wielder, weapon, enchantments);
+    }
+
+    static boolean isSword(final Material material) {
+        return material.name().endsWith("_SWORD");
     }
 
     /**

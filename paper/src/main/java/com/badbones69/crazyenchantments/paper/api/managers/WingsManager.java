@@ -7,7 +7,9 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class WingsManager {
 
@@ -15,7 +17,7 @@ public class WingsManager {
     private boolean isCloudsEnabled;
     private boolean isEnemyCheckEnabled;
     private int enemyRadius;
-    private final List<UUID> flyingPlayers = new ArrayList<>();
+    private final Set<UUID> flyingPlayers = ConcurrentHashMap.newKeySet();
     private final List<String> whitelistWorlds = new ArrayList<>();
     private final List<String> blacklistWorlds = new ArrayList<>();
     private List<String> regions;
@@ -58,20 +60,24 @@ public class WingsManager {
         return this.enemyRadius;
     }
 
-    public List<UUID> getFlyingPlayers() {
+    public Set<UUID> getFlyingPlayers() {
         return this.flyingPlayers;
     }
-    
+
     public boolean isFlyingPlayer(Player player) {
         return this.flyingPlayers.contains(player.getUniqueId());
     }
-    
+
     public void addFlyingPlayer(Player player) {
-        if (!this.flyingPlayers.contains(player.getUniqueId())) this.flyingPlayers.add(player.getUniqueId());
+        this.flyingPlayers.add(player.getUniqueId());
     }
-    
+
     public void removeFlyingPlayer(Player player) {
         this.flyingPlayers.remove(player.getUniqueId());
+    }
+
+    public void removeFlyingPlayer(UUID uuid) {
+        this.flyingPlayers.remove(uuid);
     }
     
     /**

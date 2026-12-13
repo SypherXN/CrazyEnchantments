@@ -6,14 +6,17 @@ import com.badbones69.crazyenchantments.paper.Starter;
 import com.badbones69.crazyenchantments.paper.api.CrazyPlatform;
 import com.badbones69.crazyenchantments.paper.api.enums.CEnchantments;
 import com.badbones69.crazyenchantments.paper.api.objects.CEnchantment;
+import com.badbones69.crazyenchantments.paper.api.utils.BlightState;
 import com.badbones69.crazyenchantments.paper.api.utils.EnchantUtils;
 import com.badbones69.crazyenchantments.paper.api.utils.TuningConfig;
 import com.badbones69.crazyenchantments.paper.controllers.settings.EnchantmentBookSettings;
+import com.badbones69.crazyenchantments.paper.enchantments.EnchantMaterialRules;
 import com.badbones69.crazyenchantments.paper.support.SupportUtils;
 import com.ryderbelserion.fusion.core.api.enums.Level;
 import com.ryderbelserion.fusion.paper.FusionPaper;
 import com.ryderbelserion.fusion.paper.builders.folia.FoliaScheduler;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import org.bukkit.Bukkit;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.entity.Entity;
@@ -132,31 +135,34 @@ public class ArmorProcessor {
 
         int radius = 4 + enchantments.get(CEnchantments.COMMANDER.getEnchantment());
 
-        new FoliaScheduler(this.plugin, null, player) {
-            @Override
-            public void run() {
-                if (EnchantUtils.normalEnchantEvent(CEnchantments.COMMANDER, player, armor)) {
-                    final PotionEffect fastDigging = new PotionEffect(PotionEffectType.HASTE, 3 * 20, 1);
+        if (!EnchantUtils.normalEnchantEvent(CEnchantments.COMMANDER, player, armor)) return;
 
-                    // The wearer is their own closest ally. Ally providers only describe
-                    // faction/party mates, so without one (or while solo) the old code handed
-                    // Haste to nobody and the proc looked dead.
-                    player.addPotionEffect(fastDigging);
+        final PotionEffect fastDigging = new PotionEffect(PotionEffectType.HASTE, 3 * 20, 1);
 
-                    for (final Entity entity : player.getNearbyEntities(radius, radius, radius)) {
-                        new FoliaScheduler(plugin, null, entity) {
-                            @Override
-                            public void run() {
-                                if (entity instanceof Player otherPlayer && support.isFriendly(player, otherPlayer)) {
-                                    otherPlayer.addPotionEffect(fastDigging);
-                                }
-                            }
-                        }.runNextTick();
-                    }
+        // The wearer is their own closest ally. Ally providers only describe
+        // faction/party mates, so without one (or while solo) the old code handed
+        // Haste to nobody and the proc looked dead.
+        player.addPotionEffect(fastDigging);
+
+        for (final Entity entity : player.getNearbyEntities(radius, radius, radius)) {
+            if (!(entity instanceof Player otherPlayer)) continue;
+
+            if (Bukkit.isOwnedByCurrentRegion(otherPlayer)) {
+                if (otherPlayer.isOnline() && !otherPlayer.isDead() && this.support.isFriendly(player, otherPlayer)) {
+                    otherPlayer.addPotionEffect(fastDigging);
                 }
+            } else {
+                new FoliaScheduler(this.plugin, null, otherPlayer) {
+                    @Override
+                    public void run() {
+                        if (!otherPlayer.isOnline() || otherPlayer.isDead()) return;
+                        if (support.isFriendly(player, otherPlayer)) {
+                            otherPlayer.addPotionEffect(fastDigging);
+                        }
+                    }
+                }.runNextTick();
             }
-        }.runNextTick();
-
+        }
     }
 
     /**
@@ -174,73 +180,65 @@ public class ArmorProcessor {
 
         final int radius = 4 + angel;
 
-        new FoliaScheduler(this.plugin, null, player) {
-            @Override
-            public void run() {
-                if (!EnchantUtils.normalEnchantEvent(CEnchantments.ANGEL, player, armor)) return;
+        if (!EnchantUtils.normalEnchantEvent(CEnchantments.ANGEL, player, armor)) return;
 
-                final PotionEffect regeneration = new PotionEffect(PotionEffectType.REGENERATION, 3 * 20, 0);
+        final PotionEffect regeneration = new PotionEffect(PotionEffectType.REGENERATION, 3 * 20, 0);
 
-                // The wearer is their own closest ally: without an ally provider the loop
-                // below finds nobody, so the enchant never did anything for a solo player.
-                player.addPotionEffect(regeneration);
+        // The wearer is their own closest ally: without an ally provider the loop
+        // below finds nobody, so the enchant never did anything for a solo player.
+        player.addPotionEffect(regeneration);
 
-                for (final Entity entity : player.getNearbyEntities(radius, radius, radius)) {
-                    if (!(entity instanceof Player otherPlayer)) continue;
+        for (final Entity entity : player.getNearbyEntities(radius, radius, radius)) {
+            if (!(entity instanceof Player otherPlayer)) continue;
 
-                    new FoliaScheduler(plugin, null, otherPlayer) {
-                        @Override
-                        public void run() {
-                            if (!otherPlayer.isOnline() || otherPlayer.isDead()) return;
-                            if (support.isFriendly(player, otherPlayer)) otherPlayer.addPotionEffect(regeneration);
-                        }
-                    }.runNextTick();
+            if (Bukkit.isOwnedByCurrentRegion(otherPlayer)) {
+                if (otherPlayer.isOnline() && !otherPlayer.isDead() && this.support.isFriendly(player, otherPlayer)) {
+                    otherPlayer.addPotionEffect(regeneration);
                 }
+            } else {
+                new FoliaScheduler(plugin, null, otherPlayer) {
+                    @Override
+                    public void run() {
+                        if (!otherPlayer.isOnline() || otherPlayer.isDead()) return;
+                        if (support.isFriendly(player, otherPlayer)) otherPlayer.addPotionEffect(regeneration);
+                    }
+                }.runNextTick();
             }
-        }.runNextTick();
+        }
     }
 
     private void checkNursery(ItemStack armor, Player player, Map<CEnchantment, Integer> enchantments, double maxHealth) {
         final var settings = TuningConfig.fork().nursery();
         if (!EnchantUtils.isMoveEventActive(CEnchantments.NURSERY, player, enchantments, settings.intervalTicks())) return;
 
+        if (!EnchantUtils.normalEnchantEvent(CEnchantments.NURSERY, player, armor)) return;
+
         final double health = player.getHealth();
-        final double heal = settings.healHp();
+        final double heal = BlightState.reduced(player, settings.healHp());
 
-        new FoliaScheduler(this.plugin, null, player) {
-            @Override
-            public void run() {
-                if (EnchantUtils.normalEnchantEvent(CEnchantments.NURSERY, player, armor)) {
-                    if (health + heal <= maxHealth) {
-                        player.setHealth(health + heal);
-                    }
+        if (health + heal <= maxHealth) {
+            player.setHealth(health + heal);
+        }
 
-                    if (health + heal >= maxHealth) {
-                        player.setHealth(maxHealth);
-                    }
-                }
-            }
-        }.runNextTick();
+        if (health + heal >= maxHealth) {
+            player.setHealth(maxHealth);
+        }
     }
 
     private void useHellForge(Player player, ItemStack item, Map<CEnchantment, Integer> enchantments) {
+        if (item == null || item.isEmpty() || !EnchantMaterialRules.isRepairableGear(item.getType())) return;
+        final CEnchantment hellForged = CEnchantments.HELLFORGED.getEnchantment();
+        if (hellForged == null || !hellForged.canEnchantItem(item)) return;
         if (!EnchantUtils.isMoveEventActive(CEnchantments.HELLFORGED, player, enchantments)) return;
 
-        new FoliaScheduler(this.plugin, null, player) {
-            @Override
-            public void run() {
-                if (!EnchantUtils.normalEnchantEvent(CEnchantments.HELLFORGED, player, item)) return;
+        if (!EnchantUtils.normalEnchantEvent(CEnchantments.HELLFORGED, player, item)) return;
 
-                final int armorDurability = methods.getDurability(item);
+        final int armorDurability = this.methods.getDurability(item);
 
-                if (armorDurability <= 0) return;
+        if (armorDurability <= 0) return;
 
-                int finalArmorDurability = armorDurability;
+        int finalArmorDurability = armorDurability - enchantments.get(hellForged);
 
-                finalArmorDurability -= enchantments.get(CEnchantments.HELLFORGED.getEnchantment());
-
-                methods.setDurability(item, finalArmorDurability);
-            }
-        }.runNextTick();
+        this.methods.setDurability(item, finalArmorDurability);
     }
 }

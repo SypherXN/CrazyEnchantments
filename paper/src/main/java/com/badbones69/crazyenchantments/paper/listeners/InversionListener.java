@@ -4,6 +4,7 @@ import com.badbones69.crazyenchantments.paper.CrazyEnchantments;
 import com.badbones69.crazyenchantments.paper.Methods;
 import com.badbones69.crazyenchantments.paper.api.enums.CEnchantments;
 import com.badbones69.crazyenchantments.paper.api.objects.CEnchantment;
+import com.badbones69.crazyenchantments.paper.api.utils.BlightState;
 import com.badbones69.crazyenchantments.paper.api.utils.EnchantUtils;
 import com.badbones69.crazyenchantments.paper.api.utils.EventUtils;
 import com.badbones69.crazyenchantments.paper.api.utils.InversionSettings;
@@ -108,7 +109,11 @@ public class InversionListener implements Listener {
 
         event.setCancelled(true);
 
-        victim.setHealth(inversion.healedHealth(level, victim.getHealth(), maxHealth.getValue()));
+        // Blight scales the amount Inversion would add, never the settings record itself.
+        final double healed = inversion.healedHealth(level, victim.getHealth(), maxHealth.getValue());
+        final double health = victim.getHealth();
+
+        victim.setHealth(health + BlightState.reduced(victim, healed - health));
     }
 
     @EventHandler

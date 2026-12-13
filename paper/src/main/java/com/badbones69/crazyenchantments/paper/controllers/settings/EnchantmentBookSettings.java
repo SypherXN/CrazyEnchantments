@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class EnchantmentBookSettings {
 
@@ -62,6 +63,10 @@ public class EnchantmentBookSettings {
 
     private volatile Registry registry = new Registry(new RegistrySnapshot<>(CEnchantment::getName), List.of());
 
+    // ponytail: bounded map clear at 2048 entries; swap to LRU/Caffeine only if unique item-enchant strings churn heavily.
+    private static final int MAX_PARSED_ENCHANT_CACHE = 2048;
+    private final ConcurrentHashMap<String, Map<String, Integer>> parsedEnchantCache = new ConcurrentHashMap<>();
+
     /**
      *
      * @return True if unsafe enchantments are enabled.
@@ -79,21 +84,21 @@ public class EnchantmentBookSettings {
      */
     @Nullable
     public CEBook getCEBook(final ItemStack book) {
+        if (book == null) return null;
+
         final PersistentDataContainerView view = book.getPersistentDataContainer();
 
         if (!view.has(DataKeys.stored_enchantments.getNamespacedKey())) return null;
 
-        EnchantedBook data = EnchantedBook.fromJson(view.get(DataKeys.stored_enchantments.getNamespacedKey(), PersistentDataType.STRING));
+        final EnchantedBook data = EnchantedBook.fromJson(view.get(DataKeys.stored_enchantments.getNamespacedKey(), PersistentDataType.STRING));
 
-        CEnchantment enchantment = null;
+        if (data == null || data.getName() == null) return null;
 
-        for (final CEnchantment enchant : getRegisteredEnchantments()) {
-            if (enchant.getName().equalsIgnoreCase(data.getName())) {
-                enchantment = enchant;
+        final CEnchantment enchantment = getRegisteredEnchantment(data.getName());
 
-                break;
-            }
-        }
+        // A stored name that no longer resolves (e.g. a removed enchant) is not a
+        // book any more; never hand callers a CEBook with a null enchantment.
+        if (enchantment == null) return null;
 
         return new CEBook(enchantment, data.getLevel(), book.getAmount()).setSuccessRate(data.getSuccessChance()).setDestroyRate(data.getDestroyChance());
     }
@@ -105,25 +110,19 @@ public class EnchantmentBookSettings {
      */
     @Nullable
     public ItemStack getNewScrambledBook(final ItemStack book) {
+        if (book == null) return null;
+
         final PersistentDataContainerView view = book.getPersistentDataContainer();
 
         final EnchantedBook data = EnchantedBook.fromJson(view.get(DataKeys.stored_enchantments.getNamespacedKey(), PersistentDataType.STRING));
 
-        CEnchantment enchantment = null;
+        if (data == null || data.getName() == null) return null;
 
-        int bookLevel = 0;
-
-        for (final CEnchantment enchantment1 : getRegisteredEnchantments()) {
-            if (!enchantment1.getName().equalsIgnoreCase(data.getName())) continue;
-
-            enchantment = enchantment1;
-
-            bookLevel = data.getLevel();
-        }
+        final CEnchantment enchantment = getRegisteredEnchantment(data.getName());
 
         if (enchantment == null) return null;
 
-        return new CEBook(enchantment, bookLevel, EnchantUtils.getHighestEnchantmentCategory(enchantment)).buildBook();
+        return new CEBook(enchantment, data.getLevel(), EnchantUtils.getHighestEnchantmentCategory(enchantment)).buildBook();
     }
 
     /**
@@ -141,11 +140,7 @@ public class EnchantmentBookSettings {
         final String dataString = view.get(DataKeys.stored_enchantments.getNamespacedKey(), PersistentDataType.STRING);
         final EnchantedBook data = EnchantedBook.fromJson(dataString);
 
-        for (final CEnchantment enchantment : getRegisteredEnchantments()) {
-            if (enchantment.getName().equalsIgnoreCase(data.getName())) return true;
-        }
-
-        return false;
+        return data != null && data.getName() != null && getRegisteredEnchantment(data.getName()) != null;
     }
 
     /**
@@ -206,24 +201,47 @@ public class EnchantmentBookSettings {
      */
     @NotNull
     public Map<CEnchantment, Integer> getEnchantments(@Nullable final ItemStack item) {
-        if (item == null) return Collections.emptyMap();
+        if (item == null || item.isEmpty()) return Collections.emptyMap();
 
         final PersistentDataContainerView view = item.getPersistentDataContainer();
 
         final String data = view.get(DataKeys.enchantments.getNamespacedKey(), PersistentDataType.STRING);
 
-        if (data == null) return Collections.emptyMap();
+        if (data == null || data.isEmpty()) return Collections.emptyMap();
 
-        final Enchant enchants = Enchant.fromJson(data);
+        Map<String, Integer> parsed = this.parsedEnchantCache.get(data);
 
-        if (enchants.isEmpty()) return Collections.emptyMap();
+        if (parsed == null) {
+            final Enchant enchants = Enchant.fromJson(data);
 
-        final Map<CEnchantment, Integer> enchantments = new HashMap<>();
+            if (enchants == null || enchants.isEmpty()) {
+                parsed = Map.of();
+            } else {
+                final Map<String, Integer> clean = new HashMap<>(enchants.getFullEnchantments().size());
+                enchants.getFullEnchantments().forEach((name, level) -> {
+                    if (name != null && level != null) clean.put(name, level);
+                });
+                parsed = Map.copyOf(clean);
+            }
 
-        for (final CEnchantment enchantment : getRegisteredEnchantments()) {
-            if (!enchantment.isActivated()) continue;
+            if (this.parsedEnchantCache.size() >= MAX_PARSED_ENCHANT_CACHE) {
+                this.parsedEnchantCache.clear();
+            }
 
-            if (enchants.hasEnchantment(enchantment.getName())) enchantments.put(enchantment, enchants.getLevel(enchantment.getName()));
+            this.parsedEnchantCache.put(data, parsed);
+        }
+
+        if (parsed.isEmpty()) return Collections.emptyMap();
+
+        final RegistrySnapshot<CEnchantment> snapshot = this.registry.enchantments();
+        final Map<CEnchantment, Integer> enchantments = new HashMap<>(parsed.size());
+
+        for (final Map.Entry<String, Integer> entry : parsed.entrySet()) {
+            final CEnchantment enchantment = snapshot.byName(entry.getKey());
+
+            if (enchantment != null && enchantment.isActivated() && enchantment.getName().equals(entry.getKey())) {
+                enchantments.put(enchantment, entry.getValue());
+            }
         }
 
         return enchantments;

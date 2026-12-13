@@ -26,6 +26,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class HoeEnchantments implements Listener {
 
@@ -61,7 +63,8 @@ public class HoeEnchantments implements Listener {
     @NotNull
     private final EnchantmentBookSettings enchantmentBookSettings = this.starter.getEnchantmentBookSettings();
 
-    private final HashMap<UUID, HashMap<Block, BlockFace>> blocks = new HashMap<>();
+    // Per-player crop faces, touched from different regions and cleared on quit.
+    private final ConcurrentHashMap<UUID, HashMap<Block, BlockFace>> blocks = new ConcurrentHashMap<>();
 
     private final Set<Material> harvesterCrops = Set.of(Material.WHEAT, Material.CARROTS, Material.BEETROOTS, Material.POTATOES, Material.NETHER_WART, Material.COCOA);
 
@@ -99,14 +102,8 @@ public class HoeEnchantments implements Listener {
 
                         if (soil.getType() != Material.FARMLAND && soil.getType() != Material.SOUL_SAND) soil.setType(Material.FARMLAND);
 
-                        if (soil.getType() != Material.SOUL_SAND) {
-                            for (Block water : getAreaBlocks(soil, 4)) {
-                                if (water.getType() == Material.WATER) {
-                                    this.cropSupport.hydrateCrop(soil.getState());
-
-                                    break;
-                                }
-                            }
+                        if (soil.getType() != Material.SOUL_SAND && isWaterNearby(soil, 4)) {
+                            this.cropSupport.hydrateCrop(soil.getState());
                         }
 
                         if (enchantments.containsKey(CEnchantments.PLANTER.getEnchantment())) plantSeedSuccess(soil, player, hasGreenThumb);
@@ -129,6 +126,13 @@ public class HoeEnchantments implements Listener {
             blockFace.put(event.getClickedBlock(), event.getBlockFace());
             this.blocks.put(player.getUniqueId(), blockFace);
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onQuit(final PlayerQuitEvent event) {
+        // The face map holds a Block per crop, which holds the world. It must not
+        // outlive the session that filled it.
+        this.blocks.remove(event.getPlayer().getUniqueId());
     }
 
     @EventHandler
@@ -230,7 +234,8 @@ public class HoeEnchantments implements Listener {
         List<Block> blockList = new ArrayList<>();
 
         for (Block crop : getAreaBlocks(block, blockFace, 1)) { // Radius of 1 is 3x3
-            if (this.harvesterCrops.contains(crop.getType()) && this.cropSupport.isCropGrown(block.getState(false))) {
+            // Each crop's own age decides, not the block that was clicked.
+            if (this.harvesterCrops.contains(crop.getType()) && this.cropSupport.isCropGrown(crop.getState(false))) {
                 blockList.add(crop);
             }
         }
@@ -247,16 +252,32 @@ public class HoeEnchantments implements Listener {
                 BlockBreakEvent useEvent = new BlockBreakEvent(soil, player);
                 EventUtils.addIgnoredEvent(useEvent);
 
-                this.plugin.getServer().getPluginManager().callEvent(useEvent);
+                try {
+                    this.plugin.getServer().getPluginManager().callEvent(useEvent);
 
-                if (!useEvent.isCancelled()) { // This stops players from breaking blocks that might be in protected areas.
-                    soilBlocks.add(soil);
+                    if (!useEvent.isCancelled()) { // This stops players from breaking blocks that might be in protected areas.
+                        soilBlocks.add(soil);
+                    }
+                } finally {
+                    // A cancelled soil block used to stay in the ignored set for the
+                    // rest of the session, holding the event and its player.
                     EventUtils.removeIgnoredEvent(useEvent);
                 }
             }
         }
 
         return soilBlocks;
+    }
+
+    /** Tiller's hydration search: a square of {@code radius} blocks around the soil at the soil's own y, stopping at the first water. */
+    private boolean isWaterNearby(Block soil, int radius) {
+        for (int x = -radius; x <= radius; x++) {
+            for (int z = -radius; z <= radius; z++) {
+                if (soil.getRelative(x, 0, z).getType() == Material.WATER) return true;
+            }
+        }
+
+        return false;
     }
 
     private Set<Block> getAreaBlocks(Block block, int radius) {

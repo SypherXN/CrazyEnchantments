@@ -19,6 +19,7 @@ public enum CEnchantments {
     SPRINGS("Springs", "Boots"),
     ANTIGRAVITY("Anti Gravity", "Boots"),
     ENDER_WALKER("Ender Walker", "Boots"),
+    WADE("Wade", "Boots"),
     //	----------------Bows----------------  \\
     BOOM("Boom", "Bow", 20, 10),
     PULL("Pull", "Bow", 25, 10),
@@ -42,6 +43,10 @@ public enum CEnchantments {
     VIRUS("Virus", "Bow", 8, 4),
     TELEPORTATION("Teleportation", "Bow", 8, 4),
     FARCAST("Farcast", "Bow", 8, 4),
+    OVERDRAW("Overdraw", "Bow"),
+    STRAIGHT_SHOT("Straight Shot", "Bow"),
+    TETHER("Tether", "Bow", 10, 10),
+    QUICKDRAW("Quickdraw", "Bow"),
     //	----------------Helmets----------------  \\
     GLOWING("Glowing", "Helmet"),
     MERMAID("Aquatic", "Helmet"),
@@ -75,6 +80,8 @@ public enum CEnchantments {
     INVERSION("Inversion", "Sword", 4, 2),
     DISINTEGRATE("Disintegrate", "Sword", 5, 3),
     GREATSWORD("Greatsword", "Sword"),
+    BLIGHT("Blight", "Sword", 15, 5),
+    BOUNTY("Bounty", "Sword", 5, 5),
     //	----------------Armor----------------  \\
     HULK("Hulk", "Armor"),
     VALOR("Valor", "Armor"),
@@ -121,7 +128,6 @@ public enum CEnchantments {
     DEATHBRINGER("Deathbringer", "Armor", 3, 2),
     CLARITY("Clarity", "Armor"),
     ARROW_DEFLECT("Arrow Deflect", "Armor"),
-    STICKY("Sticky", "Armor"),
     AEGIS("Aegis", "Armor"),
     CREEPER_ARMOR("Creeper Armor", "Armor"),
     HARDENED("Hardened", "Armor"),
@@ -135,6 +141,10 @@ public enum CEnchantments {
     DESTRUCTION("Destruction", "Helmet", 10, 5),
     PLAGUE_CARRIER("Plague Carrier", "Leggings"),
     FEIGN_DEATH("Feign Death", "Armor", 5, 5),
+    LAST_STAND("Last Stand", "Chestplate"),
+    BULWARK("Bulwark", "Chestplate"),
+    UNDYING("Undying", "Chestplate"),
+    TENACITY("Tenacity", "Chestplate"),
     //	----------------Axes----------------  \\
     REKT("Rekt", "Axe", 5, 1),
     CONFUSION("Confusion", "Axe", 10, 5),
@@ -146,7 +156,7 @@ public enum CEnchantments {
     DEVOUR("Devour", "Axe"),
     DECAPITATION("Decapitation", "Axe", 10, 10),
     BATTLECRY("Battle Cry", "Axe", 10, 5),
-    DEMONFORGED("Demon Forged", "Sword-and-Axe", 10, 5),
+    DEMONFORGED("Demon Forged", "Sword-with-Copper", 10, 5),
     TREEFELLER("Tree Feller", "Axe"),
     PUMMEL("Pummel", "Axe", 8, 4),
     CLEAVE("Cleave", "Axe", 12, 2),
@@ -156,6 +166,7 @@ public enum CEnchantments {
     BARBARIAN("Barbarian", "Axe"),
     INSANITY("Insanity", "Axe"),
     ROGUE("Rogue", "Axe"),
+    STRIPPER("Stripper", "Axe"),
     //	----------------PickAxes----------------  \\
     VEINMINER("Vein Miner", "Pickaxe"),
     BLAST("Detonate", "Pickaxe"),
@@ -164,22 +175,26 @@ public enum CEnchantments {
     FUSE("Fuse", "Pickaxe"),
     OBSIDIAN_DESTROYER("Obsidian Destroyer", "Pickaxe", 10, 5),
     AUTO_SELL("Auto Sell", "Pickaxe"),
+    PROSPECTOR("Prospector", "Pickaxe", 5, 5),
+    //	----------------Shovels----------------  \\
+    EXCAVATOR("Excavator", "Shovel"),
     //	----------------Tools----------------  \\
     HASTE("Haste", "Tool"),
     TELEPATHY("Telepathy", "Tool"),
     OXYGENATE("Oxygenate", "Tool"),
     REFORGED("Reforged", "Weapons-and-Tools", 4, 4),
+    MAGNET("Magnet", "Tool"),
     //	----------------Hoes----------------  \\
     GREENTHUMB("Green Thumb", "Hoe", 10, 10),
     HARVESTER("Harvester", "Hoe"),
     TILLER("Tiller", "Hoe"),
     PLANTER("Planter", "Hoe"),
     //	----------------All----------------  \\
-    SHACKLE("Shackle", "Weapons", 50, 25),
+    SHACKLE("Shackle", "Sword-with-Copper", 50, 25),
     KILL_AURA("Kill Aura", "Sword", 3, 1),
     DEEP_WOUNDS("Deep Wounds", "Axe"),
     SKILLING("Skilling", "Tool"),
-    TRAINING("Training", "Weapons"),
+    TRAINING("Training", "Sword-Axe-and-Bow"),
     HELLFORGED("Hell Forged", "Damaged-Items", 5, 5);
 
     @NotNull

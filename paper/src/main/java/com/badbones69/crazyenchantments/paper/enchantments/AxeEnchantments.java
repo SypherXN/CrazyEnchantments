@@ -23,6 +23,7 @@ import com.badbones69.crazyenchantments.paper.api.utils.EventUtils;
 import com.badbones69.crazyenchantments.paper.api.utils.InsanitySettings;
 import com.badbones69.crazyenchantments.paper.api.utils.PummelSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.RogueSettings;
+import com.badbones69.crazyenchantments.paper.api.utils.StripperLogic;
 import com.badbones69.crazyenchantments.paper.api.utils.SyntheticHit;
 import com.badbones69.crazyenchantments.paper.api.utils.TuningConfig;
 import com.badbones69.crazyenchantments.paper.controllers.settings.EnchantmentBookSettings;
@@ -30,7 +31,11 @@ import com.badbones69.crazyenchantments.paper.support.SupportUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Sound;
+import org.bukkit.Tag;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.block.data.Orientable;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Entity;
@@ -39,13 +44,17 @@ import org.bukkit.entity.Player;
 import org.bukkit.entity.SpectralArrow;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.Event;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.EquipmentSlot;
@@ -135,6 +144,131 @@ public class AxeEnchantments implements Listener {
 
         if (!damage) this.methods.removeDurability(currentItem, player);
 
+    }
+
+    /**
+     * Stripper: right-clicking a log strips the connected same-type logs up to
+     * the level's limit. Each block goes through a synthetic, ignored
+     * {@link BlockBreakEvent} and the native {@link EntityChangeBlockEvent} so
+     * protection plugins can still refuse it, just as Excavator's breaks do.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onStripper(final PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK || event.getHand() != EquipmentSlot.HAND) return;
+        if (event.useItemInHand() == Event.Result.DENY || event.useInteractedBlock() == Event.Result.DENY) return;
+
+        final Block clicked = event.getClickedBlock();
+
+        if (clicked == null) return;
+
+        final Player player = event.getPlayer();
+
+        // Read ownership before any block state: Folia gives no safe cross-region read.
+        if (!Bukkit.isOwnedByCurrentRegion(player) || !Bukkit.isOwnedByCurrentRegion(clicked.getLocation())) return;
+        if (!Tag.LOGS.isTagged(clicked.getType())) return;
+
+        final ItemStack item = this.methods.getItemInHand(player);
+        final Map<CEnchantment, Integer> enchantments = this.enchantmentBookSettings.getEnchantments(item);
+
+        if (!EnchantUtils.isMassBlockBreakActive(player, CEnchantments.STRIPPER, enchantments)) return;
+
+        final Integer stored = enchantments.get(CEnchantments.STRIPPER.getEnchantment());
+
+        if (stored == null || stored < 1) return;
+
+        final Material stripped = strippedMaterial(clicked.getType());
+
+        if (stripped == null) return;
+
+        final var settings = TuningConfig.fork().stripper();
+        final List<StripTarget> targets = new ArrayList<>();
+
+        for (final StripperLogic.Pos pos : StripperLogic.connected(
+                new StripperLogic.Pos(clicked.getX(), clicked.getY(), clicked.getZ()),
+                settings.limit(stored),
+                candidate -> {
+                    final Block block = loadedBlock(clicked, candidate);
+
+                    return block != null && block.getType() == clicked.getType();
+                })) {
+            final Block block = loadedBlock(clicked, pos);
+
+            if (block == null || block.getType() != clicked.getType()) continue;
+
+            final BlockData data = strippedData(block, stripped);
+
+            if (!mayStrip(player, block)) continue;
+            if (!mayChangeBlock(player, block, data)) continue;
+
+            targets.add(new StripTarget(block, data));
+        }
+
+        if (targets.isEmpty()) return;
+
+        event.setCancelled(true);
+
+        for (final StripTarget target : targets) target.block().setBlockData(target.data(), false);
+
+        player.getWorld().playSound(clicked.getLocation(), Sound.ITEM_AXE_STRIP, 1.0f, 1.0f);
+
+        final int cost = settings.durabilityCost();
+
+        for (int i = 0; i < cost && !item.isEmpty(); i++) this.methods.removeDurability(item, player, enchantments);
+    }
+
+    private record StripTarget(Block block, BlockData data) {}
+
+    /** A block only when the current region owns it and its chunk is loaded. */
+    private Block loadedBlock(final Block origin, final StripperLogic.Pos pos) {
+        final Location location = new Location(origin.getWorld(), pos.x(), pos.y(), pos.z());
+
+        if (!Bukkit.isOwnedByCurrentRegion(location)) return null;
+        if (!origin.getWorld().isChunkLoaded(pos.x() >> 4, pos.z() >> 4)) return null;
+
+        return origin.getWorld().getBlockAt(location);
+    }
+
+    private boolean mayStrip(final Player player, final Block block) {
+        final BlockBreakEvent protection = new BlockBreakEvent(block, player);
+
+        protection.setDropItems(false);
+        protection.setExpToDrop(0);
+        EventUtils.addIgnoredEvent(protection);
+
+        try {
+            this.plugin.getServer().getPluginManager().callEvent(protection);
+        } finally {
+            EventUtils.removeIgnoredEvent(protection);
+        }
+
+        return !protection.isCancelled();
+    }
+
+    /**
+     * Paper treats a native axe strip as a cancellable {@link EntityChangeBlockEvent}.
+     * Our manual strip fires the same event per target so protection plugins keep
+     * their veto.
+     */
+    private boolean mayChangeBlock(final Player player, final Block block, final BlockData data) {
+        final EntityChangeBlockEvent change = new EntityChangeBlockEvent(player, block, data);
+
+        this.plugin.getServer().getPluginManager().callEvent(change);
+
+        return !change.isCancelled();
+    }
+
+    /** Copy the log's axis onto the stripped block data instead of resetting it. */
+    private static BlockData strippedData(final Block block, final Material stripped) {
+        final BlockData data = stripped.createBlockData();
+        final BlockData original = block.getBlockData();
+
+        if (original instanceof Orientable source && data instanceof Orientable target) target.setAxis(source.getAxis());
+
+        return data;
+    }
+
+    private static Material strippedMaterial(final Material material) {
+        return Material.matchMaterial("STRIPPED_" + material.name());
     }
 
     private Set<Block> getTree(Block startBlock, int maxBlocks, int radius) {
@@ -247,7 +381,11 @@ public class AxeEnchantments implements Listener {
             }
         }
 
-        if (EnchantUtils.isEventActive(CEnchantments.DEMONFORGED, damager, item, enchantments) && entity instanceof Player player) {
+        // This combat handler sees all main-hand materials, not just axes.
+        final CEnchantment demonForged = CEnchantments.DEMONFORGED.getEnchantment();
+        if (entity instanceof Player player && isDirectMelee(event)
+                && EnchantMaterialRules.isSword(item.getType()) && demonForged != null && demonForged.canEnchantItem(item)
+                && EnchantUtils.isEventActive(CEnchantments.DEMONFORGED, damager, item, enchantments)) {
 
             ItemStack armorItem = switch (this.methods.percentPick(4, 0)) {
                 case 1 -> player.getEquipment().getHelmet();
@@ -256,7 +394,6 @@ public class AxeEnchantments implements Listener {
                 default -> player.getEquipment().getBoots();
             };
 
-            // Works with whichever sword or axe is in hand: this handler reads the held item, not its type.
             // A piece already gone (empty slot) has nothing to wear.
             if (armorItem != null && !armorItem.isEmpty()) {
                 final int points = TuningConfig.demonForged().durabilityPoints();

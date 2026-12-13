@@ -5,7 +5,6 @@ import com.badbones69.crazyenchantments.paper.api.utils.CreeperArmorSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.HardenedSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.MetaphysicalSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.RagdollSettings;
-import com.badbones69.crazyenchantments.paper.api.utils.StickySettings;
 import com.badbones69.crazyenchantments.paper.api.utils.TuningConfig;
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Sticky, Aegis, Creeper Armor, Hardened, Ragdoll and Metaphysical. Pure-math
+ * Aegis, Creeper Armor, Hardened, Ragdoll and Metaphysical. Pure-math
  * rules are tested directly; listener behaviour is guarded by reading the
  * source as text, in the style of DefensiveArmorLogicTest and
  * AxeEnchantLogicTest. No Bukkit server is loaded.
@@ -53,44 +52,14 @@ class ArmorEnchantLogicTest2 {
     private static final UUID C = new UUID(0, 3);
     private static final UUID D = new UUID(0, 4);
 
-    // ---- Sticky: Ultimate, VIII, binary armor-removal gate (any worn piece blocks) ----
-
     @Test
-    void anySingleWornStickyPieceBlocksArmorRemoval() {
-        for (int level = 1; level <= 8; level++) {
-            assertEquals(0.0, StickySettings.armorRemovalMultiplier(level), EPS, "Sticky " + level + " must block");
-        }
-
-        assertEquals(0.0, StickySettings.armorRemovalMultiplier(1), EPS, "level I is enough on its own");
-        assertEquals(0.0, StickySettings.armorRemovalMultiplier(1, 0, 0, 0), EPS, "one worn piece among empty slots");
-    }
-
-    @Test
-    void theGateDoesNotDependOnHowManyPiecesAreWorn() {
-        assertEquals(0.0, StickySettings.armorRemovalMultiplier(1), EPS);
-        assertEquals(0.0, StickySettings.armorRemovalMultiplier(1, 1), EPS);
-        assertEquals(0.0, StickySettings.armorRemovalMultiplier(1, 2, 3, 8), EPS);
-    }
-
-    @Test
-    void withoutStickyTheGateAllowsRemoval() {
-        assertEquals(1.0, StickySettings.armorRemovalMultiplier(), EPS, "no pieces");
-        assertEquals(1.0, StickySettings.armorRemovalMultiplier(0, 0, 0, 0), EPS, "unenchanted pieces");
-        assertEquals(1.0, StickySettings.armorRemovalMultiplier(-3), EPS, "a negative level is not worn Sticky");
-    }
-
-    @Test
-    void disarmerIsGoneAndStickyCarriesNoCurve() throws IOException {
+    void disarmerIsGone() throws IOException {
         final String source = read(ENUM_SOURCE);
         final String armor = read(ARMOR_SOURCE);
-        final String sticky = entry(read(ENCHANTMENTS_YML), "Sticky");
 
         assertFalse(source.contains("DISARMER("), "the Disarmor enum entry was removed");
         assertFalse(source.contains("\"Disarmor\""), "its display name is gone too");
         assertFalse(armor.contains("onDisarmerUse"), "the Disarmer hook went with the enchant");
-        assertFalse(sticky.contains("Reduction-Per-Level"), "Sticky no longer ships a per-level value");
-        assertFalse(sticky.contains("Disarmor"), "Sticky no longer names the deleted enchant");
-        assertTrue(sticky.contains("Currently has no effect"), "the shipped text does not promise an unwired effect");
     }
 
     // ---- Aegis: Elite, VI, window 5.0 s, threshold 8 - L (strict), x0.5 ----
@@ -635,19 +604,18 @@ class ArmorEnchantLogicTest2 {
         final String source = read(ENUM_SOURCE);
         final String yaml = read(ENCHANTMENTS_YML);
 
-        assertTrue(source.contains("STICKY(\"Sticky\", \"Armor\"),"));
         assertTrue(source.contains("AEGIS(\"Aegis\", \"Armor\"),"));
         assertTrue(source.contains("CREEPER_ARMOR(\"Creeper Armor\", \"Armor\"),"));
         assertTrue(source.contains("HARDENED(\"Hardened\", \"Armor\"),"));
         assertTrue(source.contains("RAGDOLL(\"Ragdoll\", \"Armor\"),"));
         assertTrue(source.contains("METAPHYSICAL(\"Metaphysical\", \"Boots\"),"), "Metaphysical is a boots enchant");
 
-        for (final String name : List.of("Sticky", "Aegis", "Creeper Armor", "Hardened", "Ragdoll", "Metaphysical")) {
+        for (final String name : List.of("Aegis", "Creeper Armor", "Hardened", "Ragdoll", "Metaphysical")) {
             assertFalse(entry(yaml, name).contains("Chance-System"), name + " must not declare a Chance-System");
         }
 
         // The shared roll treats a chance of 0 as "always succeeds", so a zero chance must never be declared.
-        assertFalse(Pattern.compile("(STICKY|AEGIS|CREEPER_ARMOR|HARDENED|RAGDOLL|METAPHYSICAL)\\(\"[^\"]+\", \"[^\"]+\", ").matcher(source).find());
+        assertFalse(Pattern.compile("(AEGIS|CREEPER_ARMOR|HARDENED|RAGDOLL|METAPHYSICAL)\\(\"[^\"]+\", \"[^\"]+\", ").matcher(source).find());
     }
 
     @Test
@@ -655,9 +623,8 @@ class ArmorEnchantLogicTest2 {
         final String yaml = read(ENCHANTMENTS_YML);
         final Map<String, String[]> expected = new HashMap<>();
 
-        expected.put("Sticky", new String[]{"8", "Armor", "Ultimate"});
-        expected.put("Aegis", new String[]{"6", "Armor", "Elite"});
-        expected.put("Creeper Armor", new String[]{"3", "Armor", "Ultimate"});
+        expected.put("Aegis", new String[]{"6", "Armor", "Ultimate"});
+        expected.put("Creeper Armor", new String[]{"3", "Armor", "Unique"});
         expected.put("Hardened", new String[]{"3", "Armor", "Elite"});
         expected.put("Ragdoll", new String[]{"4", "Armor", "Unique"});
         expected.put("Metaphysical", new String[]{"4", "Boots", "Ultimate"});
@@ -720,7 +687,7 @@ class ArmorEnchantLogicTest2 {
 
         assertFalse(armor.contains("Bukkit.getScheduler()"), "Folia: no global scheduler");
 
-        for (final String file : List.of("StickySettings", "AegisSettings", "CreeperArmorSettings", "HardenedSettings",
+        for (final String file : List.of("AegisSettings", "CreeperArmorSettings", "HardenedSettings",
                 "RagdollSettings", "MetaphysicalSettings")) {
             final String source = read(UTILS + file + ".java");
 

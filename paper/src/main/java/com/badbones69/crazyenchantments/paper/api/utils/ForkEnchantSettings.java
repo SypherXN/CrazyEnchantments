@@ -11,7 +11,10 @@ public record ForkEnchantSettings(
         BattleCry battleCry, Cursed cursed, double rektMultiplier, TreeFeller treeFeller,
         Boom boom, double pullStrength, MultiArrow multiArrow, int stickyShotDurationTicks,
         VeinMiner veinMiner, int greenThumbDurabilityPoints, Effect famished, double fastTurnBonusDivisor,
-        int chargeBaseRadius, int revengeRadius
+        int chargeBaseRadius, int revengeRadius, Blight blight, LastStand lastStand,
+        Prospector prospector, Bounty bounty, Magnet magnet, Overdraw overdraw,
+        StraightShot straightShot, Tether tether, Quickdraw quickdraw, Bulwark bulwark,
+        Undying undying, Tenacity tenacity, Stripper stripper, Wade wade, Lightning lightning
 ) {
     static final ForkEnchantSettings DEFAULTS = load(path -> null, warning -> {});
 
@@ -39,8 +42,158 @@ public record ForkEnchantSettings(
     public record Effect(int durationTicks, int amplifier) {}
     public record TreeFeller(int horizontalRadius, int logLimitPerLevel) {}
     public record Boom(double radius, double damageHp, double knockbackStrength, double knockbackUpward) {}
+    /** Lightning: the impact burst that skips the arrow's own target. */
+    public record Lightning(double radius, double damageHp) {}
     public record MultiArrow(int extraArrowsPerLevel, float spread) {}
     public record VeinMiner(int searchDepthPerLevel, int maxBlocks) {}
+
+    /** Blight: healing reduction on a struck victim, scaled by the sword's level. */
+    public record Blight(double baseReductionPp, double reductionPerLevelPp, int baseDurationSeconds,
+                         int durationPerLevelSeconds) {
+        public double reduction(final int level) {
+            return Math.min(1.0, (this.baseReductionPp + this.reductionPerLevelPp * (level - 1)) / 100.0);
+        }
+
+        public int durationTicks(final int level) {
+            return (this.baseDurationSeconds + this.durationPerLevelSeconds * (level - 1)) * 20;
+        }
+    }
+
+    /** Last Stand: non-RNG chestplate save with a long per-player cooldown. */
+    public record LastStand(double triggerPercent, int cooldownSeconds, int absorptionSeconds,
+                            int absorptionAmplifier, int resistanceSeconds, int resistanceAmplifier) {
+        public boolean triggers(final double healthAfterHit, final double maxHealth) {
+            return maxHealth > 0.0 && healthAfterHit <= maxHealth * (this.triggerPercent / 100.0);
+        }
+
+        public long cooldownMillis() {
+            return Math.max(0L, this.cooldownSeconds * 1000L);
+        }
+    }
+
+    public record Prospector(int xpMin, int xpMax, int moneyMin, int moneyMax) {}
+
+    public record Bounty(int minPayout, int maxPayout) {}
+
+    public record Magnet(double radius, int intervalTicks, double pullStrength) {}
+
+    /** Overdraw: the part of a fully drawn hold that turns into damage and speed. */
+    public record Overdraw(double fullDrawSeconds, double rampSeconds, double damageBonusPerLevelPp,
+                           double speedBonusPerLevelPp, double maxDamageBonusPp, double maxSpeedBonusPp) {
+        /** 0 before the bow is fully drawn, 1 once the ramp is complete. */
+        public double rampFraction(final double heldSeconds) {
+            if (heldSeconds <= this.fullDrawSeconds) return 0.0;
+            if (this.rampSeconds <= 0.0) return 1.0;
+
+            return Math.min(1.0, (heldSeconds - this.fullDrawSeconds) / this.rampSeconds);
+        }
+
+        public double damageMultiplier(final int level, final double heldSeconds) {
+            final double bonus = Math.min(this.maxDamageBonusPp, this.damageBonusPerLevelPp * level)
+                    * rampFraction(heldSeconds);
+
+            return 1.0 + bonus / 100.0;
+        }
+
+        public double speedMultiplier(final int level, final double heldSeconds) {
+            final double bonus = Math.min(this.maxSpeedBonusPp, this.speedBonusPerLevelPp * level)
+                    * rampFraction(heldSeconds);
+
+            return 1.0 + bonus / 100.0;
+        }
+    }
+
+    /** Straight Shot: gravity off, removed after this many ticks in flight. */
+    public record StraightShot(int maxFlightTicks) {}
+
+    /** Tether: sprint lock for players, Slowness for mobs. */
+    public record Tether(int baseDurationTicks, int durationPerLevelTicks, int mobSlownessAmplifier,
+                         boolean blockReSprint) {
+        public int durationTicks(final int level) {
+            return Math.max(1, this.baseDurationTicks + this.durationPerLevelTicks * (level - 1));
+        }
+    }
+
+    /** Quickdraw: release at the level's threshold for a full-power shot. */
+    public record Quickdraw(double baseThresholdPp, double decreasePerLevelPp, double minThresholdPp) {
+        public double threshold(final int level) {
+            final double pct = Math.max(this.minThresholdPp, this.baseThresholdPp - this.decreasePerLevelPp * (level - 1));
+
+            return Math.max(0.0, Math.min(100.0, pct)) / 100.0;
+        }
+
+        /** A partial draw at or above the threshold, but not an already full one. */
+        public boolean activates(final int level, final float force) {
+            return force > 0.0f && force < 1.0f && force + 1.0e-6f >= threshold(level);
+        }
+
+        public double velocityMultiplier(final float force) {
+            return force <= 0.0f ? 1.0 : 1.0 / force;
+        }
+    }
+
+    /** Bulwark: one partly absorbed hit, then a short cooldown. */
+    public record Bulwark(double baseAbsorbPp, double absorbPerLevelPp, double maxAbsorbPp, int cooldownSeconds) {
+        public double absorb(final int level) {
+            final double pct = Math.min(this.maxAbsorbPp, this.baseAbsorbPp + this.absorbPerLevelPp * (level - 1));
+
+            return Math.max(0.0, Math.min(100.0, pct)) / 100.0;
+        }
+
+        public long cooldownMillis() {
+            return Math.max(0L, this.cooldownSeconds * 1000L);
+        }
+    }
+
+    /** Undying: a lethal hit leaves the wearer at this health, then a long cooldown. */
+    public record Undying(double leaveHealthHp, int cooldownSeconds) {
+        public boolean saves(final double health, final double finalDamage) {
+            return health > 0.0 && finalDamage > 0.0 && finalDamage >= health;
+        }
+
+        public double damageAfterSave(final double health) {
+            return Math.max(0.0, health - Math.max(0.5, this.leaveHealthHp));
+        }
+
+        public long cooldownMillis() {
+            return Math.max(0L, this.cooldownSeconds * 1000L);
+        }
+    }
+
+    /** Tenacity: damage reduction that deepens as health falls below a threshold. */
+    public record Tenacity(double thresholdPercent, double reductionPerLevelPp, double maxReductionPp) {
+        public double reduction(final int level, final double health, final double maxHealth) {
+            if (level <= 0 || maxHealth <= 0.0 || this.thresholdPercent <= 0.0) return 0.0;
+
+            final double healthPercent = 100.0 * health / maxHealth;
+
+            if (healthPercent >= this.thresholdPercent) return 0.0;
+
+            final double depth = (this.thresholdPercent - healthPercent) / this.thresholdPercent;
+            final double cap = Math.min(this.maxReductionPp, this.reductionPerLevelPp * level);
+
+            return Math.max(0.0, Math.min(1.0, cap * depth / 100.0));
+        }
+    }
+
+    /** Stripper: connected-log cap and optional durability cost. */
+    public record Stripper(int baseLimit, int limitPerLevel, int maxLimit, int durabilityCost) {
+        public int limit(final int level) {
+            return StripperLogic.limit(this.baseLimit, this.limitPerLevel, this.maxLimit, level);
+        }
+    }
+
+    /** Wade: attribute amounts for swimming and rough ground while worn. */
+    public record Wade(double waterEfficiencyPerLevel, double landEfficiencyPerLevel,
+                       double maxWaterEfficiency, double maxLandEfficiency) {
+        public double waterEfficiency(final int level) {
+            return level <= 0 ? 0.0 : Math.min(this.maxWaterEfficiency, this.waterEfficiencyPerLevel * level);
+        }
+
+        public double landEfficiency(final int level) {
+            return level <= 0 ? 0.0 : Math.min(this.maxLandEfficiency, this.landEfficiencyPerLevel * level);
+        }
+    }
 
     static ForkEnchantSettings load(Function<String, Object> get, Consumer<String> warn) {
         final Values read = new Values(get, warn);
@@ -79,7 +232,59 @@ public record ForkEnchantSettings(
                 new Effect(read.integer("Famished", "Duration-Ticks", 200, 1, 12000), read.amplifier("Famished", 1)),
                 read.number("Fast Turn", "Bonus-Damage-Divisor", 3, .1, 1000),
                 read.integer("Charge", "Base-Radius", 4, 0, 16),
-                read.integer("Revenge", "Radius", 10, 1, 16));
+                read.integer("Revenge", "Radius", 10, 1, 16),
+                new Blight(read.number("Blight", "Base-Reduction-PP", 25, 0, 100),
+                        read.number("Blight", "Reduction-Per-Level-PP", 12.5, 0, 100),
+                        read.integer("Blight", "Base-Duration-Seconds", 3, 0, 60),
+                        read.integer("Blight", "Duration-Per-Level-Seconds", 1, 0, 60)),
+                new LastStand(read.number("Last Stand", "Trigger-Percent", 20, 0, 100),
+                        read.integer("Last Stand", "Cooldown-Seconds", 75, 0, 600),
+                        read.integer("Last Stand", "Absorption-Seconds", 5, 1, 120),
+                        read.integer("Last Stand", "Absorption-Amplifier", 1, 0, 255),
+                        read.integer("Last Stand", "Resistance-Seconds", 4, 1, 120),
+                        read.integer("Last Stand", "Resistance-Amplifier", 0, 0, 255)),
+                new Prospector(read.integer("Prospector", "Xp-Min", 1, 0, 1000),
+                        read.integer("Prospector", "Xp-Max", 3, 0, 1000),
+                        read.integer("Prospector", "Money-Min", 1, 0, 100000),
+                        read.integer("Prospector", "Money-Max", 3, 0, 100000)),
+                new Bounty(read.integer("Bounty", "Min-Payout", 2, 0, 1000000),
+                        read.integer("Bounty", "Max-Payout", 8, 0, 1000000)),
+                new Magnet(read.number("Magnet", "Radius", 5, .5, 16),
+                        read.integer("Magnet", "Interval-Ticks", 20, 1, 1200),
+                        read.number("Magnet", "Pull-Strength", .4, 0, 10)),
+                new Overdraw(read.number("Overdraw", "Full-Draw-Seconds", 1, .05, 60),
+                        read.number("Overdraw", "Ramp-Seconds", 3, .05, 60),
+                        read.number("Overdraw", "Damage-Bonus-Per-Level-PP", 25, 0, 100),
+                        read.number("Overdraw", "Speed-Bonus-Per-Level-PP", 5, 0, 100),
+                        read.number("Overdraw", "Max-Damage-Bonus-PP", 75, 0, 100),
+                        read.number("Overdraw", "Max-Speed-Bonus-PP", 20, 0, 100)),
+                new StraightShot(read.integer("Straight Shot", "Max-Flight-Ticks", 200, 1, 72000)),
+                new Tether(read.integer("Tether", "Base-Duration-Ticks", 20, 1, 1200),
+                        read.integer("Tether", "Duration-Per-Level-Ticks", 20, 0, 1200),
+                        read.integer("Tether", "Mob-Slowness-Amplifier", 1, 0, 10),
+                        read.bool("Tether", "Block-Re-Sprint", true)),
+                new Quickdraw(read.number("Quickdraw", "Base-Threshold-PP", 70, 1, 100),
+                        read.number("Quickdraw", "Decrease-Per-Level-PP", 10, 0, 100),
+                        read.number("Quickdraw", "Min-Threshold-PP", 30, 1, 100)),
+                new Bulwark(read.number("Bulwark", "Base-Absorb-PP", 30, 0, 100),
+                        read.number("Bulwark", "Absorb-Per-Level-PP", 10, 0, 100),
+                        read.number("Bulwark", "Max-Absorb-PP", 75, 0, 100),
+                        read.integer("Bulwark", "Cooldown-Seconds", 9, 0, 600)),
+                new Undying(read.number("Undying", "Leave-Health-HP", 1, .5, 20),
+                        read.integer("Undying", "Cooldown-Seconds", 90, 0, 3600)),
+                new Tenacity(read.number("Tenacity", "Threshold-Percent", 60, 1, 100),
+                        read.number("Tenacity", "Reduction-Per-Level-PP", 10, 0, 100),
+                        read.number("Tenacity", "Max-Reduction-PP", 35, 0, 100)),
+                new Stripper(read.integer("Stripper", "Base-Limit", 4, 1, 64),
+                        read.integer("Stripper", "Limit-Per-Level", 2, 0, 64),
+                        read.integer("Stripper", "Max-Limit", 16, 1, 64),
+                        read.integer("Stripper", "Durability-Cost", 1, 0, 64)),
+                new Wade(read.number("Wade", "Water-Efficiency-Per-Level", .15, 0, 1),
+                        read.number("Wade", "Land-Efficiency-Per-Level", .05, 0, 1),
+                        read.number("Wade", "Max-Water-Efficiency", .75, 0, 1),
+                        read.number("Wade", "Max-Land-Efficiency", .25, 0, 1)),
+                new Lightning(read.number("Lightning", "Radius", 2, .5, 10),
+                        read.number("Lightning", "Damage-HP", 5, 0, 100)));
     }
 
     private record Values(Function<String, Object> get, Consumer<String> warn) {
@@ -107,6 +312,17 @@ public record ForkEnchantSettings(
 
         private double number(String enchant, String key, double fallback, double min, double max) {
             return read(enchant, key, fallback, min, max, false);
+        }
+
+        private boolean bool(String enchant, String key, boolean fallback) {
+            final String path = "Enchantments." + enchant + ".Tuning." + key;
+            final Object value = this.get.apply(path);
+            if (value == null) return fallback;
+            if (value instanceof Boolean flag) return flag;
+
+            this.warn.accept("Invalid " + path + " value '" + value + "'; using " + fallback + ".");
+
+            return fallback;
         }
 
         private int integer(String enchant, String key, int fallback, int min, int max) {

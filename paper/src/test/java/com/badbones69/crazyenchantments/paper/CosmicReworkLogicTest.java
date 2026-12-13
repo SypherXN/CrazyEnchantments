@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The eight CE enchants that now are their CosmicPvP counterparts: Valor, Implants, Rocket Escape
  * (was Rocket), Ender Shift (was Adrenaline), Vampire, Execute, Wither (sword to armor) and
- * DemonForged (axe to sword and axe). Pure math through the settings records, plus the shipped
+ * DemonForged (sword only). Pure math through the settings records, plus the shipped
  * registry (enum, Enchantments.yml, Enchantment-Types.yml, Tinker.yml) and the handler sources.
  */
 class CosmicReworkLogicTest {
@@ -311,13 +311,13 @@ class CosmicReworkLogicTest {
     }
 
     @Test
-    void witherMovesToArmorAndDemonForgedCoversSwordAndAxe() throws IOException {
+    void witherMovesToArmorAndDemonForgedCoversOnlySwords() throws IOException {
         final Map<String, EnumEntry> byConstant = enumEntries();
 
         assertEquals("Armor", byConstant.get("WITHER").type());
         assertEquals("Armor", enchant("Wither").get("Enchantment-Type"));
-        assertEquals("Sword-and-Axe", byConstant.get("DEMONFORGED").type());
-        assertEquals("Sword-and-Axe", enchant("Demon Forged").get("Enchantment-Type"));
+        assertEquals("Sword-with-Copper", byConstant.get("DEMONFORGED").type());
+        assertEquals("Sword-with-Copper", enchant("Demon Forged").get("Enchantment-Type"));
         assertEquals("Helmet-and-Boots", byConstant.get("ADRENALINE").type());
         assertEquals("Helmet-and-Boots", enchant("Ender Shift").get("Enchantment-Type"));
     }
@@ -331,6 +331,23 @@ class CosmicReworkLogicTest {
 
         assertEquals(swordAndAxe, new HashSet<>(materials(types, "Sword-and-Axe")));
         assertEquals(swordAndAxe.size(), materials(types, "Sword-and-Axe").size(), "no duplicate material");
+
+        final Set<Object> trainingItems = Set.of(
+                "WOODEN_SWORD", "STONE_SWORD", "COPPER_SWORD", "IRON_SWORD", "GOLDEN_SWORD", "DIAMOND_SWORD", "NETHERITE_SWORD",
+                "WOODEN_AXE", "STONE_AXE", "COPPER_AXE", "IRON_AXE", "GOLDEN_AXE", "DIAMOND_AXE", "NETHERITE_AXE", "BOW");
+        assertEquals(trainingItems, new HashSet<>(materials(types, "Sword-Axe-and-Bow")));
+        assertEquals(trainingItems.size(), materials(types, "Sword-Axe-and-Bow").size(), "no duplicate material");
+        final Map<?, ?> trainingType = section(types, "Sword-Axe-and-Bow");
+        assertEquals(false, trainingType.get("Menu"));
+        assertEquals(16, section(trainingType, "Display-Item").get("Slot"));
+
+        final Set<Object> shackleItems = Set.of("WOODEN_SWORD", "STONE_SWORD", "COPPER_SWORD", "IRON_SWORD",
+                "GOLDEN_SWORD", "DIAMOND_SWORD", "NETHERITE_SWORD");
+        assertEquals(shackleItems, new HashSet<>(materials(types, "Sword-with-Copper")));
+        assertEquals(shackleItems.size(), materials(types, "Sword-with-Copper").size(), "no duplicate material");
+        final Map<?, ?> shackleType = section(types, "Sword-with-Copper");
+        assertEquals(false, shackleType.get("Menu"));
+        assertEquals(16, section(shackleType, "Display-Item").get("Slot"));
 
         final Set<Object> helmetAndBoots = new HashSet<>(materials(types, "Helmet"));
         helmetAndBoots.addAll(materials(types, "Boots"));
@@ -357,8 +374,8 @@ class CosmicReworkLogicTest {
         }
 
         assertEquals(Set.of("Armor", "Tool", "Weapons", "Weapons-and-Tools", "Damaged-Items",
-                "Helmet-and-Boots", "Sword-and-Axe"), hidden);
-        assertEquals(9, slots.size(), "one page per piece");
+                "Helmet-and-Boots", "Sword-and-Axe", "Sword-Axe-and-Bow", "Sword-with-Copper"), hidden);
+        assertEquals(10, slots.size(), "one page per piece");
 
         // The info menu has 18 slots (index = Slot - 1).
         assertTrue(slots.stream().allMatch(slot -> slot >= 1 && slot <= 18));

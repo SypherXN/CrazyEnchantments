@@ -127,6 +127,10 @@ public class CrazyManager {
     private final ThreadLocal<List<CEnchantment>> registrationBatch = new ThreadLocal<>();
     private final Object playerDataLock = new Object();
     private ScheduledTask backupTask;
+    // Coalesced data.yml write: many players can quit inside one second, and a
+    // full YAML save per quit would stall whichever region that quit ran on.
+    private volatile ScheduledTask pendingDataSave;
+    private volatile boolean dataDirty;
 
     private int rageMaxLevel;
     private boolean gkitzToggle;
@@ -484,9 +488,49 @@ public class CrazyManager {
         synchronized (this.playerDataLock) {
             getCEPlayer(uuid).ifPresent(cePlayer -> {
                 writeCEPlayer(FileKeys.DATA.getConfiguration(), cePlayer);
-                FileKeys.DATA.save();
                 removeCEPlayer(uuid);
             });
+        }
+
+        // The cooldowns are already in the in-memory config, so nothing is lost by
+        // deferring the file write. Disable is the exception: the global scheduler
+        // is cancelled before this runs, so the file has to be written right here.
+        this.dataDirty = true;
+
+        if (!this.plugin.isEnabled()) {
+            saveDataNow();
+
+            return;
+        }
+
+        scheduleDataSave();
+    }
+
+    /**
+     * One shared save for every quit in the next second instead of one per quit.
+     */
+    private void scheduleDataSave() {
+        if (this.pendingDataSave != null && !this.pendingDataSave.isCancelled()) return;
+
+        this.pendingDataSave = this.server.getGlobalRegionScheduler().runDelayed(this.plugin, task -> {
+            this.pendingDataSave = null;
+            saveDataNow();
+        }, 20L);
+    }
+
+    /**
+     * Writes data.yml only when something was actually written since the last save.
+     */
+    private void saveDataNow() {
+        if (!this.dataDirty) return;
+
+        synchronized (this.playerDataLock) {
+            if (!this.dataDirty) return;
+
+            // Cleared only after a successful write, so a failed save is retried
+            // instead of silently discarding the dirty flag.
+            FileKeys.DATA.save();
+            this.dataDirty = false;
         }
     }
 
@@ -498,19 +542,27 @@ public class CrazyManager {
         synchronized (this.playerDataLock) {
             getCEPlayer(player).ifPresent(cePlayer -> {
                 writeCEPlayer(FileKeys.DATA.getConfiguration(), cePlayer);
-                FileKeys.DATA.save();
+                this.dataDirty = true;
             });
         }
+
+        saveDataNow();
     }
 
-    private void backupOnlinePlayers() {
+    /**
+     * Writes every loaded player once and saves the file once, instead of one
+     * save per player.
+     */
+    public void backupOnlinePlayers() {
         synchronized (this.playerDataLock) {
             if (this.players.isEmpty()) return;
 
             final FileConfiguration data = FileKeys.DATA.getConfiguration();
             this.players.values().forEach(cePlayer -> writeCEPlayer(data, cePlayer));
-            FileKeys.DATA.save();
+            this.dataDirty = true;
         }
+
+        saveDataNow();
     }
 
     private static void writeCEPlayer(final FileConfiguration data, final CEPlayer cePlayer) {

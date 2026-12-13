@@ -1,5 +1,6 @@
 package com.badbones69.crazyenchantments.paper.api.utils;
 
+import com.badbones69.crazyenchantments.paper.api.managers.BowEnchantmentManager;
 import com.badbones69.crazyenchantments.paper.api.utils.ExplosionHelper.Blast;
 import com.badbones69.crazyenchantments.paper.api.utils.PacifySettings.PacifyState;
 import org.junit.jupiter.api.Test;
@@ -76,6 +77,139 @@ class BowEnchantLogicTest {
         for (final double damage : new double[]{0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY}) {
             assertEquals(12.0, ArrowLifestealSettings.DEFAULTS.healedHealth(12.0, 20.0, damage), EPS);
         }
+    }
+
+    @Test
+    void venomBurstPlusFourPoisonTicksOutDamagesPoisonShotMax() {
+        // Verified in the bundled Paper server sources: Poison damages on
+        // remaining-duration multiples of 25 >> amplifier, and magic damage is
+        // not in the bypasses_cooldown tag, so the 20-tick hurt window (and its
+        // 10-tick half) drops the faster ticks. This pins the resulting totals,
+        // not the potion registration itself (that is pinned below). The burst is
+        // the upfront figure, before armor, Heavy/Valor, Sniper or Longbow.
+        final double poisonShotMax = 8.0; // III: 8 proc ticks in 5 s
+        final double venomMax = BowEnchantmentManager.venomBurstHp(5) + 4.0; // V: 4 proc ticks in 2 s
+
+        assertTrue(venomMax > poisonShotMax, "Venom V must out-damage Poison Shot III per proc");
+        assertEquals(6.25, BowEnchantmentManager.venomBurstHp(5), EPS);
+        assertEquals(10.25, venomMax, EPS);
+        assertEquals(1.25, BowEnchantmentManager.venomBurstHp(1), EPS);
+        assertEquals(0.0, BowEnchantmentManager.venomBurstHp(0), EPS, "no level, no burst");
+        assertTrue(BowEnchantmentManager.venomBurstHp(5) < 12.5, "well under the old flat burst");
+    }
+
+    @Test
+    void venomRollsOnceAtLowestAndAddsItsBurstBeforeAnyDefenceOrMultiplier() throws IOException {
+        final String source = read(JAVA + "enchantments/BowEnchantments.java");
+        final String hit = method(source, "public void onVenomHit(");
+        final String damage = method(source, "public void onArrowDamage(");
+        final int annotationStart = source.lastIndexOf("@EventHandler", source.indexOf("public void onVenomHit("));
+
+        // LOWEST is before the shared reduction (HIGHEST), Bulwark (NORMAL),
+        // Tenacity (LOW) and Sniper/Longbow, so every one of them sees the burst.
+        assertTrue(source.substring(annotationStart, source.indexOf("public void onVenomHit("))
+                .contains("priority = EventPriority.LOWEST, ignoreCancelled = true"));
+
+        // The same gates as the other arrow effects, then exactly one roll, then the burst.
+        final int roll = hit.indexOf("EnchantUtils.isEventActive(CEnchantments.VENOM");
+
+        assertTrue(roll > 0);
+        for (final String gate : List.of("EventUtils.isIgnoredEvent(event)", "getEnchantedArrow(entityArrow)",
+                "Bukkit.isOwnedByCurrentRegion(entityArrow)", "Bukkit.isOwnedByCurrentRegion(entity)",
+                "arrowShooter instanceof Player shooter", "isCombatEnabled(", "eligibleArrowTarget(shooter, entity)")) {
+            assertTrue(hit.contains(gate), gate);
+            assertTrue(hit.indexOf(gate) < roll, gate + " must come before the roll");
+        }
+
+        assertTrue(roll < hit.indexOf("DamageModifiers.applyOutgoingBonus(event, event.getDamage(), "
+                + "BowEnchantmentManager.venomBurstHp(level))"), "no proc, no budget request");
+        assertTrue(hit.indexOf("applyOutgoingBonus(") < hit.indexOf("this.pendingVenom.put(event, new PendingVenom("));
+
+        // The level and the potion descriptor are captured before the use event
+        // runs plugin code, and ownership is rechecked after it, before the burst.
+        assertTrue(hit.indexOf("storedLevel(CEnchantments.VENOM") > 0
+                && hit.indexOf("storedLevel(CEnchantments.VENOM") < roll);
+        assertTrue(hit.indexOf("venomPoison(venom, level)") > 0 && hit.indexOf("venomPoison(venom, level)") < roll);
+        assertFalse(hit.contains("getLevel("), "no enchantment-key lookup after the use event");
+        assertTrue(hit.indexOf("Bukkit.isOwnedByCurrentRegion(shooter)", roll) > roll);
+        assertTrue(hit.indexOf("Bukkit.isOwnedByCurrentRegion(shooter)", roll)
+                < hit.indexOf("DamageModifiers.applyOutgoingBonus("));
+        assertEquals(1, count(source, "isEventActive(CEnchantments.VENOM"), "Venom is rolled in one place only");
+
+        // The generic bow-potion roll skips Venom before it can roll or poison.
+        assertTrue(damage.contains("if (enchantment == CEnchantments.VENOM) continue;"));
+        assertTrue(damage.indexOf("if (enchantment == CEnchantments.VENOM) continue;")
+                < damage.indexOf("EnchantUtils.isEventActive(enchantment"));
+        assertFalse(damage.contains("venomLevel"));
+    }
+
+    @Test
+    void venomPoisonWaitsForTheUncancelledHitAndNothingChangesDamageAtMonitor() throws IOException {
+        final String source = read(JAVA + "enchantments/BowEnchantments.java");
+        final String resolved = method(source, "public void onVenomResolved(");
+        final String plugin = read(JAVA + "CrazyEnchantments.java");
+
+        assertTrue(resolved.contains("this.pendingVenom.remove(event)"));
+        assertTrue(resolved.contains("event.isCancelled()"));
+        assertTrue(resolved.contains("for (final PotionEffect effect : pending.poison())"));
+        assertTrue(resolved.contains("victim.addPotionEffect(effect);"));
+        assertFalse(resolved.contains("bowEnchantmentManager"), "no manager lookup after the roll");
+        assertFalse(resolved.contains("getLevel("), "no enchantment-key lookup after the roll");
+
+        // Ownership is checked before any victim state is read.
+        assertTrue(resolved.indexOf("venomParticipantsOwned(shooter, victim)") < resolved.indexOf("victim.isValid()"));
+        assertTrue(resolved.indexOf("Bukkit.isOwnedByCurrentRegion(event.getDamager())") < resolved.indexOf("victim.isValid()"));
+        assertFalse(resolved.contains("setDamage"), "the resolution pass never mutates damage");
+        assertFalse(resolved.contains("applyOutgoingBonus"), "the resolution pass never mutates damage");
+
+        // Not an annotated handler: registered once, explicitly, at MONITOR including cancelled hits.
+        assertFalse(source.substring(source.lastIndexOf("\n", source.indexOf("public void onVenomResolved(") - 2),
+                source.indexOf("public void onVenomResolved(")).contains("@EventHandler"));
+        assertTrue(plugin.contains("EntityDamageByEntityEvent.class, bow, EventPriority.MONITOR, (listener, event) -> {\n"
+                + "            if (event instanceof EntityDamageByEntityEvent hit) bow.onVenomResolved(hit);\n"
+                + "        }, this, false);"));
+        assertTrue(plugin.indexOf("bow.onVenomResolved(hit)") > plugin.indexOf("bow.onTetherResolved(hit)"),
+                "Venom resolves after Arrow Deflect, Feign Death and Undying like Tether");
+    }
+
+    @Test
+    void virusStillExtendsVenomPoisonExactlyOnce() throws IOException {
+        final String source = read(JAVA + "enchantments/BowEnchantments.java");
+        final String damage = method(source, "public void onArrowDamage(");
+        final String resolved = method(source, "public void onVenomResolved(");
+
+        // A pending Venom proc defers Virus; otherwise it runs where it always did.
+        assertTrue(damage.contains("if (!deferVirusToVenom(event)) applyVirus(entity, shooter, enchantedArrow);"));
+        assertEquals(1, count(damage, "applyVirus("), "no second Virus roll in the damage handler");
+        assertTrue(resolved.contains("if (pending.virusDeferred()) applyVirus(victim, shooter, pending.arrow());"));
+        assertTrue(resolved.indexOf("victim.addPotionEffect(") < resolved.indexOf("applyVirus("),
+                "Virus runs after Venom's poison lands");
+        assertTrue(resolved.indexOf("victim.addPotionEffect(")
+                < resolved.indexOf("venomParticipantsOwned(shooter, victim)", resolved.indexOf("victim.addPotionEffect(")),
+                "ownership is rechecked after the potion callback");
+        assertTrue(resolved.indexOf("venomParticipantsOwned(shooter, victim)", resolved.indexOf("victim.addPotionEffect("))
+                < resolved.indexOf("applyVirus("), "and before the deferred Virus");
+    }
+
+    @Test
+    void venomUsesNoIncomingReductionPlumbing() throws IOException {
+        final String listener = read(JAVA + "listeners/DamageModifierListener.java");
+        final String modifiers = read(JAVA + "api/utils/DamageModifiers.java");
+
+        assertTrue(listener.contains("DamageModifiers.reduceOnce(damage,"));
+        assertFalse(listener.contains("recordIncomingReduction"));
+        assertFalse(modifiers.contains("incomingMultiplier"));
+        assertFalse(modifiers.contains("recordIncomingReduction"));
+    }
+
+    @Test
+    void poisonShotAndVenomKeepTheirPotionRegistrations() throws IOException {
+        final String manager = read(JAVA + "api/managers/BowEnchantmentManager.java");
+
+        assertTrue(manager.contains("CEnchantments.VENOM, List.of(new PotionEffects(PotionEffectType.POISON, 2 * 20, -1)), true"),
+                "Venom stays 2 s at amplifier level-1");
+        assertTrue(manager.contains("CEnchantments.POISON_SHOT, List.of(new PotionEffects(PotionEffectType.POISON, 5 * 20, -1)), true"),
+                "Poison Shot stays 5 s at amplifier level-1");
     }
 
     @Test
@@ -272,14 +406,14 @@ class BowEnchantLogicTest {
 
     static Stream<Registry> registry() {
         return Stream.of(
-                new Registry("Unfocus", "Unfocus", 5, "Ultimate", 8, 3),
-                new Registry("Arrow Lifesteal", "ArrowLifesteal", 5, "Ultimate", 5, 3),
-                new Registry("Pacify", "Pacify", 4, "Ultimate", 10, 5),
+                new Registry("Unfocus", "Unfocus", 5, "Simple", 8, 3),
+                new Registry("Arrow Lifesteal", "ArrowLifesteal", 5, "Legendary", 5, 3),
+                new Registry("Pacify", "Pacify", 4, "Unique", 10, 5),
                 new Registry("Longbow", "Longbow", 4, "Ultimate", null, null),
                 new Registry("Eagle Eye", "EagleEye", 5, "Ultimate", 6, 3),
-                new Registry("Infernal", "Infernal", 3, "Elite", 6, 3),
-                new Registry("Explosive", "Explosive", 5, "Unique", 8, 3),
-                new Registry("Hellfire", "Hellfire", 5, "Ultimate", null, null));
+                new Registry("Infernal", "Infernal", 3, "Simple", 6, 3),
+                new Registry("Explosive", "Explosive", 5, "Simple", 8, 3),
+                new Registry("Hellfire", "Hellfire", 5, "Elite", null, null));
     }
 
     @ParameterizedTest
@@ -310,6 +444,16 @@ class BowEnchantLogicTest {
         final String tuning = read(JAVA + "api/utils/TuningConfig.java");
         for (final Object key : config.keySet()) {
             assertTrue(tuning.contains("\"" + expected.block() + "." + key + "\""), "Unwired tuning key: " + key);
+        }
+    }
+
+    @Test
+    void promotedBowEnchantsUseOnlyTheLegendaryPool() throws IOException {
+        final Map<?, ?> enchants = section(yaml("Enchantments.yml"), "Enchantments");
+        for (final String name : List.of("Arrow Lifesteal", "Overdraw", "Piercing")) {
+            final Map<?, ?> enchant = section(enchants, name);
+            assertEquals("Legendary", enchant.get("Rarity"), name);
+            assertEquals(List.of("Legendary"), enchant.get("Categories"), name);
         }
     }
 
@@ -415,6 +559,23 @@ class BowEnchantLogicTest {
 
     private static Map<?, ?> section(final Map<?, ?> data, final String key) {
         return assertInstanceOf(Map.class, data.get(key), key);
+    }
+
+    /** The text of one method, from its signature to the closing brace at class-member depth. */
+    private static String method(final String source, final String signature) {
+        final int start = source.indexOf(signature);
+
+        assertTrue(start >= 0, signature);
+
+        return source.substring(start, source.indexOf("\n    }\n", start));
+    }
+
+    private static int count(final String source, final String needle) {
+        int found = 0;
+
+        for (int at = source.indexOf(needle); at >= 0; at = source.indexOf(needle, at + needle.length())) found++;
+
+        return found;
     }
 
     private static String read(final String path) throws IOException {

@@ -16,13 +16,17 @@ import com.badbones69.crazyenchantments.paper.api.objects.CEnchantment;
 import com.badbones69.crazyenchantments.paper.api.objects.PotionEffects;
 import com.badbones69.crazyenchantments.paper.api.utils.AegisSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.AngelicSettings;
+import com.badbones69.crazyenchantments.paper.api.utils.BlightState;
 import com.badbones69.crazyenchantments.paper.api.utils.BloodLustSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.BowBlastContext;
 import com.badbones69.crazyenchantments.paper.api.utils.CreeperArmorSettings;
+import com.badbones69.crazyenchantments.paper.api.utils.ChestplateDamageLogic;
 import com.badbones69.crazyenchantments.paper.api.utils.CurseSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.DestructionSettings;
+import com.badbones69.crazyenchantments.paper.api.utils.DamageModifiers;
 import com.badbones69.crazyenchantments.paper.api.utils.EnderShiftSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.FeignDeathSettings;
+import com.badbones69.crazyenchantments.paper.api.utils.ForkEnchantSettings.LastStand;
 import com.badbones69.crazyenchantments.paper.api.utils.ImplantsSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.RocketEscapeSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.WitherSettings;
@@ -58,6 +62,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.damage.DamageSource;
 import org.bukkit.damage.DamageType;
@@ -85,6 +90,7 @@ import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
@@ -144,6 +150,16 @@ public class ArmorEnchantments implements Listener {
     private final ConcurrentHashMap<UUID, Long> fallImmunityUntil = new ConcurrentHashMap<>();
 
     private final ConcurrentHashMap<UUID, Long> bloodLustCooldowns = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Long> lastStandCooldowns = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Long> bulwarkCooldowns = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Long> undyingCooldowns = new ConcurrentHashMap<>();
+
+    // Bulwark applies at NORMAL but may only spend its cooldown if the event is
+    // still an uncancelled, applied hit at MONITOR.
+    private final Map<EntityDamageEvent, BulwarkClaim> pendingBulwark = Collections.synchronizedMap(new WeakHashMap<>());
+    private final Set<UUID> pendingBulwarkIds = ConcurrentHashMap.newKeySet();
+
+    private record BulwarkClaim(UUID wearer, long now) {}
 
     // Aegis: wearer -> (distinct attacker -> hit times inside the window). At most
     // TuningConfig.MAX_ANTI_GANK_HISTORY attackers are kept per wearer and an entry that
@@ -163,6 +179,8 @@ public class ArmorEnchantments implements Listener {
     private final ConcurrentHashMap<UUID, Long> creeperHeals = new ConcurrentHashMap<>();
 
     private final NamespacedKey spiritBlazeKey = new NamespacedKey(this.plugin, "spirit_blaze");
+    private final NamespacedKey wadeWaterKey = new NamespacedKey(this.plugin, "wade_water");
+    private final NamespacedKey wadeLandKey = new NamespacedKey(this.plugin, "wade_land");
     private final ConcurrentHashMap<UUID, SupportRun> angelicRuns = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, SupportRun> spiritsRuns = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> spiritsCooldowns = new ConcurrentHashMap<>();
@@ -419,6 +437,21 @@ public class ArmorEnchantments implements Listener {
         this.feignCooldowns.clear();
         this.plagueSpent.clear();
         this.bloodLustCooldowns.clear();
+        this.lastStandCooldowns.clear();
+        this.bulwarkCooldowns.clear();
+        this.undyingCooldowns.clear();
+        this.pendingBulwark.clear();
+        this.pendingBulwarkIds.clear();
+
+        // Transient Wade modifiers are never persisted; drop them from online
+        // players on disable so a reload/disable does not leave a stale amount.
+        for (final Player player : Bukkit.getOnlinePlayers()) {
+            try {
+                removeWade(player);
+            } catch (final RuntimeException ignored) {
+                // The server may already be tearing the player down.
+            }
+        }
     }
 
     @EventHandler
@@ -830,7 +863,7 @@ public class ArmorEnchantments implements Listener {
             }
 
             if (player.getHealth() > 0 && EnchantUtils.isEventActive(CEnchantments.ENLIGHTENED, player, armor, enchants)) {
-                double heal = enchants.get(CEnchantments.ENLIGHTENED.getEnchantment());
+                double heal = BlightState.reduced(player, enchants.get(CEnchantments.ENLIGHTENED.getEnchantment()));
 
                 Optional.ofNullable(player.getAttribute(Attribute.MAX_HEALTH)).ifPresentOrElse(attribute -> {
                     final double maxHealth = attribute.getValue();
@@ -880,16 +913,21 @@ public class ArmorEnchantments implements Listener {
             }
         }
 
-        if (!(damager instanceof Player)) return;
+        if (!(damager instanceof Player attacker)) return;
 
-        for (ItemStack armor : Objects.requireNonNull(damager.getEquipment()).getArmorContents()) {
+        // The radius scan and the proc both belong to the attacker's region.
+        if (!Bukkit.isOwnedByCurrentRegion(attacker)) return;
+
+        for (ItemStack armor : Objects.requireNonNull(attacker.getEquipment()).getArmorContents()) {
             Map<CEnchantment, Integer> enchants = this.enchantmentBookSettings.getEnchantments(armor);
             if (!enchants.containsKey(CEnchantments.LEADERSHIP.getEnchantment())) continue;
 
             int radius = 4 + enchants.get(CEnchantments.LEADERSHIP.getEnchantment());
-            int players = (int) damager.getNearbyEntities(radius, radius, radius).stream().filter(entity -> entity instanceof Player && this.support.isFriendly(damager, entity)).count();
+            int players = (int) attacker.getNearbyEntities(radius, radius, radius).stream().filter(entity -> entity instanceof Player && this.support.isFriendly(attacker, entity)).count();
 
-            if (players > 0 && EnchantUtils.isEventActive(CEnchantments.LEADERSHIP, player, armor, enchants)) {
+            // Leadership belongs to the wearer who is hitting, so its permission and
+            // use event are checked against the attacker, not the victim.
+            if (players > 0 && EnchantUtils.isEventActive(CEnchantments.LEADERSHIP, attacker, armor, enchants)) {
                 event.setDamage(event.getDamage() + (players / 2d));
             }
         }
@@ -976,7 +1014,7 @@ public class ArmorEnchantments implements Listener {
 
             if (!settings.claim(this.bloodLustCooldowns, player.getUniqueId(), now)) continue;
 
-            player.setHealth(Math.min(maxHealth, player.getHealth() + settings.heal()));
+            player.setHealth(Math.min(maxHealth, player.getHealth() + BlightState.reduced(player, settings.heal())));
         }
     }
 
@@ -1026,7 +1064,208 @@ public class ArmorEnchantments implements Listener {
         if (!EnchantUtils.isEventActive(enchant, player, chestplate, enchantments, settings.chanceMultiplier())) return;
         if (!settings.claim(this.bloodLustCooldowns, player.getUniqueId(), now)) return;
 
-        player.setHealth(Math.min(maxHealth, player.getHealth() + settings.heal()));
+        player.setHealth(Math.min(maxHealth, player.getHealth() + BlightState.reduced(player, settings.heal())));
+    }
+
+    /**
+     * Tenacity: a passive chestplate cut that grows as health falls below the
+     * configured threshold. Stage LOW, so the cut applies before Bulwark and
+     * before every HIGH/HIGHEST hit modifier. Health is read before the hit.
+     */
+    @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
+    public void onTenacity(EntityDamageEvent event) {
+        if (this.supportStopped || this.registryUnpublished || SyntheticHit.isBleedTick() || EventUtils.isIgnoredEvent(event)) return;
+        if (!(event.getEntity() instanceof Player wearer) || !Bukkit.isOwnedByCurrentRegion(wearer)) return;
+
+        final double damage = event.getFinalDamage();
+
+        if (!(damage > 0.0)) return;
+
+        final ItemStack chestplate = wearer.getEquipment().getChestplate();
+
+        if (chestplate == null || chestplate.isEmpty()) return;
+
+        final int level = wornLevel(wearer, CEnchantments.TENACITY, chestplate);
+
+        if (level < 1) return;
+
+        final AttributeInstance maxHealth = wearer.getAttribute(Attribute.MAX_HEALTH);
+
+        if (maxHealth == null) return;
+
+        final double reduction = TuningConfig.fork().tenacity().reduction(level, wearer.getHealth(), maxHealth.getValue());
+
+        if (reduction <= 0.0) return;
+
+        targetFinalDamage(event, damage * (1.0 - reduction));
+    }
+
+    /**
+     * Bulwark: the first hit after the cooldown is partly absorbed. Stage
+     * NORMAL, between Tenacity and Last Stand. The cooldown is only spent by
+     * {@link #onBulwarkResolved} once the hit survives to MONITOR uncancelled.
+     */
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+    public void onBulwark(EntityDamageEvent event) {
+        if (this.supportStopped || this.registryUnpublished || SyntheticHit.isBleedTick() || EventUtils.isIgnoredEvent(event)) return;
+        if (!(event.getEntity() instanceof Player wearer) || !Bukkit.isOwnedByCurrentRegion(wearer)) return;
+
+        final double damage = event.getFinalDamage();
+
+        if (!(damage > 0.0)) return;
+
+        final ItemStack chestplate = wearer.getEquipment().getChestplate();
+
+        if (chestplate == null || chestplate.isEmpty()) return;
+
+        final int level = wornLevel(wearer, CEnchantments.BULWARK, chestplate);
+
+        if (level < 1) return;
+
+        final var settings = TuningConfig.fork().bulwark();
+        final UUID id = wearer.getUniqueId();
+        final long now = System.currentTimeMillis();
+
+        if (!ChestplateDamageLogic.ready(this.bulwarkCooldowns.get(id), now, settings.cooldownMillis())) return;
+
+        final double absorb = settings.absorb(level);
+
+        if (absorb <= 0.0) return;
+        if (!this.pendingBulwarkIds.add(id)) return;
+
+        if (!EnchantUtils.isArmorEventActive(wearer, CEnchantments.BULWARK, chestplate)) {
+            this.pendingBulwarkIds.remove(id);
+
+            return;
+        }
+
+        this.pendingBulwark.put(event, new BulwarkClaim(id, now));
+
+        targetFinalDamage(event, damage * (1.0 - absorb));
+    }
+
+    /**
+     * Commits Bulwark's cooldown only after the hit has resolved. Registered
+     * explicitly at MONITOR after Feign Death's final cancel, so a cancelled
+     * hit never spends it.
+     */
+    public void onBulwarkResolved(final EntityDamageEvent event) {
+        final BulwarkClaim claim = this.pendingBulwark.remove(event);
+
+        if (claim == null) return;
+
+        this.pendingBulwarkIds.remove(claim.wearer());
+
+        if (event.isCancelled() || !(event.getFinalDamage() > 0.0)) return;
+
+        this.bulwarkCooldowns.put(claim.wearer(), claim.now());
+    }
+
+    /**
+     * Last Stand: a chestplate save when a hit would leave the wearer at or below
+     * the configured cut. Always-on (no roll), gated by a long per-player cooldown.
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onLastStand(EntityDamageEvent event) {
+        if (this.supportStopped || this.registryUnpublished || SyntheticHit.isBleedTick() || EventUtils.isIgnoredEvent(event)) return;
+        if (!(event.getEntity() instanceof Player wearer) || !Bukkit.isOwnedByCurrentRegion(wearer)) return;
+
+        final ItemStack chestplate = wearer.getEquipment().getChestplate();
+
+        if (chestplate == null || chestplate.isEmpty()) return;
+
+        if (wornLevel(wearer, CEnchantments.LAST_STAND, chestplate) < 1) return;
+
+        final AttributeInstance maxHealth = wearer.getAttribute(Attribute.MAX_HEALTH);
+
+        if (maxHealth == null) return;
+
+        final LastStand settings = TuningConfig.fork().lastStand();
+
+        if (!settings.triggers(wearer.getHealth() - event.getFinalDamage(), maxHealth.getValue())) return;
+
+        final UUID id = wearer.getUniqueId();
+        final long now = System.currentTimeMillis();
+        final Long last = this.lastStandCooldowns.get(id);
+
+        if (last != null && now < last + settings.cooldownMillis()) return;
+        if (!EnchantUtils.isArmorEventActive(wearer, CEnchantments.LAST_STAND, chestplate)) return;
+
+        this.lastStandCooldowns.put(id, now);
+
+        wearer.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, settings.absorptionSeconds() * 20, settings.absorptionAmplifier()));
+        wearer.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, settings.resistanceSeconds() * 20, settings.resistanceAmplifier()));
+    }
+
+    /**
+     * Undying: the last save in the chain. Registered explicitly at MONITOR
+     * after the bow splash fold, Creeper Armor's folded-splash reduction and
+     * Feign Death's final cancel, and before lifesteal resolves. On a lethal
+     * hit it retargets the final damage to leave the configured health, then
+     * claims the long cooldown. Because the hit is no longer lethal, vanilla's
+     * {@code EntityResurrectEvent} never runs and a Totem of Undying is not
+     * consumed. A cooldown that is not ready leaves the hit untouched, so the
+     * totem works normally.
+     */
+    public void onUndying(EntityDamageEvent event) {
+        if (this.supportStopped || this.registryUnpublished || SyntheticHit.isBleedTick() || EventUtils.isIgnoredEvent(event)) return;
+        if (!(event.getEntity() instanceof Player wearer) || !Bukkit.isOwnedByCurrentRegion(wearer)) return;
+
+        final double health = wearer.getHealth();
+        final double damage = event.getFinalDamage();
+
+        if (!(damage > 0.0) || !(health > 0.0)) return;
+
+        final var settings = TuningConfig.fork().undying();
+
+        if (!settings.saves(health, damage)) return;
+
+        final ItemStack chestplate = wearer.getEquipment().getChestplate();
+
+        if (chestplate == null || chestplate.isEmpty()) return;
+
+        if (wornLevel(wearer, CEnchantments.UNDYING, chestplate) < 1) return;
+
+        final UUID id = wearer.getUniqueId();
+        final long now = System.currentTimeMillis();
+
+        if (!ChestplateDamageLogic.ready(this.undyingCooldowns.get(id), now, settings.cooldownMillis())) return;
+        if (!EnchantUtils.isArmorEventActive(wearer, CEnchantments.UNDYING, chestplate)) return;
+
+        final double after = settings.damageAfterSave(health);
+
+        targetFinalDamage(event, after);
+
+        // A wearer below the leave threshold would keep less than the configured
+        // health after a zero-damage save; restore just enough to reach it.
+        if (after <= 0.0 && health < settings.leaveHealthHp()) {
+            final AttributeInstance maxHealth = wearer.getAttribute(Attribute.MAX_HEALTH);
+            final double cap = maxHealth == null ? settings.leaveHealthHp() : maxHealth.getValue();
+
+            wearer.setHealth(Math.min(settings.leaveHealthHp(), cap));
+        }
+
+        this.undyingCooldowns.put(id, now);
+    }
+
+    /**
+     * Targets a final-damage value exactly: Bukkit recomputes armor, resistance
+     * and absorption from the base damage, so a raw base scale would not leave
+     * the wanted final amount. The shared helper searches the base whose final
+     * damage is the target, never above it.
+     */
+    private static void targetFinalDamage(final EntityDamageEvent event, final double targetFinal) {
+        if (!(targetFinal > 0.0)) {
+            event.setDamage(0.0);
+
+            return;
+        }
+
+        event.setDamage(DamageModifiers.baseForFinal(event.getDamage(), targetFinal, candidate -> {
+            event.setDamage(candidate);
+
+            return event.getFinalDamage();
+        }));
     }
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
@@ -1126,7 +1365,7 @@ public class ArmorEnchantments implements Listener {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Sticky, Aegis, Creeper Armor, Hardened, Ragdoll and Metaphysical. All six are always-on.
+    // Aegis, Creeper Armor, Hardened, Ragdoll and Metaphysical. All five are always-on.
     // ---------------------------------------------------------------------------------------------
 
     private static boolean isDirectMelee(final DamageCause cause) {
@@ -1355,7 +1594,7 @@ public class ArmorEnchantments implements Listener {
 
         if (heal <= 0.0) return;
 
-        wearer.setHealth(Math.min(maxHealth.getValue(), wearer.getHealth() + heal));
+        wearer.setHealth(Math.min(maxHealth.getValue(), wearer.getHealth() + BlightState.reduced(wearer, heal)));
         this.creeperHeals.put(wearer.getUniqueId(), now);
     }
 
@@ -1398,7 +1637,7 @@ public class ArmorEnchantments implements Listener {
 
         if (heal <= 0.0) return;
 
-        wearer.setHealth(Math.min(maxHealth.getValue(), wearer.getHealth() + heal));
+        wearer.setHealth(Math.min(maxHealth.getValue(), wearer.getHealth() + BlightState.reduced(wearer, heal)));
         this.creeperHeals.put(wearer.getUniqueId(), now);
     }
 
@@ -1545,6 +1784,7 @@ public class ArmorEnchantments implements Listener {
 
         stopSupportRuns(id);
         stopRuns(id);
+        removeWade(player);
         clearCombatState(id);
         // Plague Carrier and Feign Death cooldowns, and Plague's re-arm flag, survive the
         // reconnect: clearing them let a player drop and rejoin to bypass both cooldowns and
@@ -1563,6 +1803,15 @@ public class ArmorEnchantments implements Listener {
         this.ragdollCooldowns.remove(id);
         this.ragdollSessions.remove(id);
         this.bloodLustCooldowns.remove(id);
+        this.lastStandCooldowns.remove(id);
+        this.bulwarkCooldowns.remove(id);
+        this.undyingCooldowns.remove(id);
+
+        synchronized (this.pendingBulwark) {
+            this.pendingBulwark.values().removeIf(claim -> claim.wearer().equals(id));
+        }
+
+        this.pendingBulwarkIds.remove(id);
         this.rocketCooldowns.remove(id);
         this.fallImmunityUntil.remove(id);
     }
@@ -1585,6 +1834,22 @@ public class ArmorEnchantments implements Listener {
         stopRuns(player.getUniqueId());
 
         rearmWornRuns(player);
+    }
+
+    /**
+     * A respawn re-applies Wade and the always-on runs once the player is really
+     * back on the owning region. The delay avoids reading a player that the
+     * respawn event still reports as dead.
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onArmorRespawn(final PlayerRespawnEvent event) {
+        final Player player = event.getPlayer();
+
+        try {
+            player.getScheduler().runDelayed(this.plugin, task -> startWornRuns(player), null, 1L);
+        } catch (final IllegalPluginAccessException ignored) {
+            // The player is already leaving or the scheduler is shutting down.
+        }
     }
 
     /**
@@ -1955,7 +2220,7 @@ public class ArmorEnchantments implements Listener {
     private static void heal(final LivingEntity entity, final double amount) {
         if (!Bukkit.isOwnedByCurrentRegion(entity) || entity.isDead()) return;
         final double health = entity.getHealth();
-        final double healed = LifebloomSettings.healedHealth(false, health, entity.getMaxHealth(), amount);
+        final double healed = LifebloomSettings.healedHealth(false, health, entity.getMaxHealth(), BlightState.reduced(entity, amount));
         if (healed > health) entity.setHealth(healed);
     }
 
@@ -2092,11 +2357,68 @@ public class ArmorEnchantments implements Listener {
 
         final UUID id = player.getUniqueId();
 
-        if (!this.curseRuns.containsKey(id)) startCurse(player);
-        if (!this.destructionRuns.containsKey(id)) startDestruction(player);
-        if (!this.plagueTicking.containsKey(id)) startPlagueTicker(player);
-        if (!this.implantsRuns.containsKey(id)) startImplants(player);
-        if (!this.enderShiftRuns.containsKey(id)) startEnderShift(player);
+        // A slot with no enchantment payload can never start a run, so plain gear
+        // costs no parse on every hit. Runs that already exist are never restarted.
+        if (!this.curseRuns.containsKey(id) && hasEnchantData(player.getEquipment().getChestplate())) startCurse(player);
+        if (!this.destructionRuns.containsKey(id) && hasEnchantData(player.getEquipment().getHelmet())) startDestruction(player);
+        if (!this.plagueTicking.containsKey(id) && hasEnchantData(player.getEquipment().getLeggings())) startPlagueTicker(player);
+        if (!this.implantsRuns.containsKey(id) && hasEnchantData(player.getEquipment().getHelmet())) startImplants(player);
+        if (!this.enderShiftRuns.containsKey(id)
+                && (hasEnchantData(player.getEquipment().getHelmet()) || hasEnchantData(player.getEquipment().getBoots()))) startEnderShift(player);
+
+        updateWade(player);
+    }
+
+    /**
+     * Wade: the two native movement attributes are applied as transient player
+     * modifiers, never persisted to player data. The amount is recomputed from
+     * the worn boots on join, equip, respawn, world change and reload; removing
+     * the boots (or the enchant) removes both keys.
+     */
+    private void updateWade(final Player player) {
+        final int level = wornLevel(player, CEnchantments.WADE, player.getEquipment().getBoots());
+        final var settings = TuningConfig.fork().wade();
+
+        setWadeModifier(player, Attribute.WATER_MOVEMENT_EFFICIENCY, this.wadeWaterKey, settings.waterEfficiency(level));
+        setWadeModifier(player, Attribute.MOVEMENT_EFFICIENCY, this.wadeLandKey, settings.landEfficiency(level));
+    }
+
+    private void setWadeModifier(final Player player, final Attribute attribute, final NamespacedKey key, final double amount) {
+        final AttributeInstance instance = player.getAttribute(attribute);
+
+        if (instance == null) return;
+
+        final AttributeModifier current = instance.getModifier(key);
+
+        if (amount <= 0.0) {
+            if (current != null) instance.removeModifier(key);
+
+            return;
+        }
+
+        if (current != null && current.getAmount() == amount
+                && current.getOperation() == AttributeModifier.Operation.ADD_NUMBER) return;
+
+        if (current != null) instance.removeModifier(key);
+
+        instance.addTransientModifier(new AttributeModifier(key, amount, AttributeModifier.Operation.ADD_NUMBER));
+    }
+
+    private void removeWade(final Player player) {
+        final AttributeInstance water = player.getAttribute(Attribute.WATER_MOVEMENT_EFFICIENCY);
+        final AttributeInstance land = player.getAttribute(Attribute.MOVEMENT_EFFICIENCY);
+
+        if (water != null && water.getModifier(this.wadeWaterKey) != null) water.removeModifier(this.wadeWaterKey);
+        if (land != null && land.getModifier(this.wadeLandKey) != null) land.removeModifier(this.wadeLandKey);
+    }
+
+    /**
+     * Whether the slot carries any CrazyEnchantments payload at all. Same cheap
+     * check the ticking runs use, so nothing is inferred from the item type.
+     */
+    private static boolean hasEnchantData(final ItemStack item) {
+        return item != null && !item.isEmpty()
+                && item.getPersistentDataContainer().has(DataKeys.enchantments.getNamespacedKey(), PersistentDataType.STRING);
     }
 
     /**
@@ -2387,7 +2709,7 @@ public class ArmorEnchantments implements Listener {
 
         final double healed = settings.healed(health, maxHealth);
 
-        if (healed != health) wearer.setHealth(healed);
+        if (healed != health) wearer.setHealth(health + BlightState.reduced(wearer, healed - health));
 
         final int fed = settings.fed(food);
 
@@ -3207,6 +3529,7 @@ public class ArmorEnchantments implements Listener {
 
         // A death ends the fight: same state cleanup as a quit, a world change and a reload.
         clearCombatState(id);
+        removeWade(event.getEntity());
 
         // Ends the three worn tickers immediately instead of leaving them registered until
         // their next pulse notices the dead wearer, plus the Plague burst and the Feign

@@ -5,12 +5,14 @@ import com.badbones69.crazyenchantments.paper.Methods;
 import com.badbones69.crazyenchantments.paper.Starter;
 import com.badbones69.crazyenchantments.paper.api.CrazyManager;
 import com.badbones69.crazyenchantments.paper.api.CrazyPlatform;
+import com.badbones69.crazyenchantments.paper.api.economy.Currency;
 import com.badbones69.crazyenchantments.paper.api.economy.CurrencyAPI;
 import com.badbones69.crazyenchantments.paper.api.enums.CEnchantments;
 import com.badbones69.crazyenchantments.paper.api.enums.Messages;
 import com.badbones69.crazyenchantments.paper.api.events.RageBreakEvent;
 import com.badbones69.crazyenchantments.paper.api.objects.CEnchantment;
 import com.badbones69.crazyenchantments.paper.api.builders.ItemBuilder;
+import com.badbones69.crazyenchantments.paper.api.utils.BlightState;
 import com.badbones69.crazyenchantments.paper.api.utils.DamageModifiers;
 import com.badbones69.crazyenchantments.paper.api.utils.DisintegrateSettings;
 import com.badbones69.crazyenchantments.paper.api.utils.DoubleStrikeSettings;
@@ -27,6 +29,7 @@ import com.badbones69.crazyenchantments.paper.api.utils.TuningConfig;
 import com.badbones69.crazyenchantments.paper.api.utils.VampireSettings;
 import com.badbones69.crazyenchantments.paper.controllers.BossBarController;
 import com.badbones69.crazyenchantments.paper.controllers.settings.EnchantmentBookSettings;
+import com.badbones69.crazyenchantments.paper.listeners.BountyKillAuraRequests;
 import com.badbones69.crazyenchantments.paper.support.SupportUtils;
 import com.ryderbelserion.fusion.core.api.enums.Level;
 import com.ryderbelserion.fusion.paper.FusionPaper;
@@ -47,6 +50,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntityRegainHealthEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -67,6 +71,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class SwordEnchantments implements Listener {
 
@@ -198,6 +203,8 @@ public class SwordEnchantments implements Listener {
             }
         });
 
+        if (enchantments.isEmpty()) return;
+
         if (en instanceof Player player && Bukkit.isOwnedByCurrentRegion(player)
                 && EnchantUtils.isEventActive(CEnchantments.SKILLSWIPE, damager, item, enchantments)) {
             int amount = 4 + enchantments.get(CEnchantments.SKILLSWIPE.getEnchantment());
@@ -210,16 +217,16 @@ public class SwordEnchantments implements Listener {
         }
 
         if (damager.getHealth() > 0 && EnchantUtils.isEventActive(CEnchantments.LIFESTEAL, damager, item, enchantments)) {
-            int steal = enchantments.get(CEnchantments.LIFESTEAL.getEnchantment());
+            final double heal = BlightState.reduced(damager, enchantments.get(CEnchantments.LIFESTEAL.getEnchantment()));
 
             final double entityHealth = damager.getHealth();
 
             Optional.ofNullable(damager.getAttribute(Attribute.MAX_HEALTH)).ifPresentOrElse(attribute -> {
                 final double maxHealth = attribute.getValue();
 
-                if (entityHealth + steal < maxHealth) damager.setHealth(entityHealth + steal);
+                if (entityHealth + heal < maxHealth) damager.setHealth(entityHealth + heal);
 
-                if (entityHealth + steal >= maxHealth) damager.setHealth(maxHealth);
+                if (entityHealth + heal >= maxHealth) damager.setHealth(maxHealth);
             }, () -> this.fusion.log(Level.WARNING, "Player %s did not have the MAX_HEALTH attribute when using %s enchantment!", damager.getName(), "Lifesteal"));
         }
 
@@ -279,6 +286,10 @@ public class SwordEnchantments implements Listener {
 
         if (EnchantUtils.isEventActive(CEnchantments.VIPER, damager, item, enchantments)) {
             en.addPotionEffect(new PotionEffect(PotionEffectType.POISON, 5 * 20, enchantments.get(CEnchantments.VIPER.getEnchantment())));
+        }
+
+        if (EnchantUtils.isEventActive(CEnchantments.BLIGHT, damager, item, enchantments)) {
+            BlightState.apply(en, enchantments.get(CEnchantments.BLIGHT.getEnchantment()));
         }
 
         if (EnchantUtils.isEventActive(CEnchantments.FAMISHED, damager, item, enchantments)) {
@@ -564,7 +575,8 @@ public class SwordEnchantments implements Listener {
                     return;
                 }
 
-                wielder.setHealth(VampireSettings.healed(wielder.getHealth(), maxHealth.getValue(), heal));
+                wielder.setHealth(VampireSettings.healed(wielder.getHealth(), maxHealth.getValue(),
+                        BlightState.reduced(wielder, heal)));
             }, () -> this.vampirePending.remove(id, token), vampire.delayTicks());
 
             if (task == null) this.vampirePending.remove(id, token);
@@ -575,10 +587,23 @@ public class SwordEnchantments implements Listener {
         }
     }
 
+    /**
+     * Blight: every heal that arrives as a health event (regeneration, golden apples,
+     * potions) is scaled while the victim's window is open. The plugin's own setHealth
+     * heals call {@link BlightState#reduced} directly.
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onRegainHealth(EntityRegainHealthEvent event) {
+        if (SyntheticHit.isBleedTick() || !(event.getEntity() instanceof LivingEntity entity)) return;
+
+        event.setAmount(BlightState.reduced(entity, event.getAmount()));
+    }
+
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         this.doubleStrikeCooldowns.remove(event.getPlayer().getUniqueId());
         this.vampirePending.remove(event.getPlayer().getUniqueId());
+        BlightState.clear(event.getPlayer().getUniqueId());
     }
 
     /** A respawn or a world change starts a fresh cooldown window. */
@@ -586,6 +611,7 @@ public class SwordEnchantments implements Listener {
     public void onWorldChange(PlayerChangedWorldEvent event) {
         this.doubleStrikeCooldowns.remove(event.getPlayer().getUniqueId());
         this.vampirePending.remove(event.getPlayer().getUniqueId());
+        BlightState.clear(event.getPlayer().getUniqueId());
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -595,6 +621,7 @@ public class SwordEnchantments implements Listener {
 
         // A heal Vampire still owes a wielder who died is cancelled.
         this.vampirePending.remove(event.getEntity().getUniqueId());
+        BlightState.clear(event.getEntity().getUniqueId());
 
         Player player = event.getEntity();
 
@@ -665,6 +692,8 @@ public class SwordEnchantments implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onEntityDeath(EntityDeathEvent event) {
+        BlightState.clear(event.getEntity().getUniqueId());
+
         if (event.getEntity().getKiller() != null) {
             Player damager = event.getEntity().getKiller();
             ItemStack item = this.methods.getItemInHand(damager);
@@ -672,6 +701,23 @@ public class SwordEnchantments implements Listener {
 
             if (EnchantUtils.isEventActive(CEnchantments.INQUISITIVE, damager, item, enchantments)) {
                 event.setDroppedExp(event.getDroppedExp() * (enchantments.get(CEnchantments.INQUISITIVE.getEnchantment()) + 1));
+            }
+
+            // Bounty pays for mob kills only; a player kill never pays.
+            if (!(event.getEntity() instanceof Player)) {
+                final int extras = !event.isAsynchronous() && Bukkit.isOwnedByCurrentRegion(event.getEntity())
+                        && Bukkit.isOwnedByCurrentRegion(damager)
+                        ? BountyKillAuraRequests.consumeExtras(damager.getUniqueId(), event.getEntity().getUniqueId(), event.getDamageSource())
+                        : 0;
+                if (enchantments.containsKey(CEnchantments.BOUNTY.getEnchantment())) {
+                    BountyKillAuraRequests.roll(extras, () -> EnchantUtils.isEventActive(CEnchantments.BOUNTY, damager, item, enchantments), () -> {
+                        final var bounty = TuningConfig.fork().bounty();
+                        final int spread = Math.max(0, bounty.maxPayout() - bounty.minPayout());
+                        final int payout = bounty.minPayout() + ThreadLocalRandom.current().nextInt(spread + 1);
+
+                        if (payout > 0) this.starter.getCurrencyAPI().tryGiveCurrency(damager, Currency.VAULT, payout);
+                    });
+                }
             }
 
             Material headMat = EntityUtils.getHeadMaterial(event.getEntity());

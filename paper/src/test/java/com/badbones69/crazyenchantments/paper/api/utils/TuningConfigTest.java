@@ -34,7 +34,9 @@ class TuningConfigTest {
             "Acid Rain", "Bee Keeper", "Blizzard", "Crouch", "Hulk", "Infestation", "Intimidate", "Nursery",
             "Radiant", "Sand Storm", "Tamer", "Battle Cry", "Cursed", "Rekt", "Tree Feller", "Boom", "Pull",
             "Multi Arrow", "Sticky Shot", "Vein Miner", "Green Thumb", "Charge",
-            "Famished", "Fast Turn", "Revenge");
+            "Famished", "Fast Turn", "Revenge", "Blight", "Last Stand", "Prospector", "Bounty", "Magnet",
+            "Overdraw", "Straight Shot", "Tether", "Quickdraw", "Bulwark", "Undying", "Tenacity",
+            "Stripper", "Wade", "Lightning");
 
     /** The map is hand-written on purpose: a rename that breaks it must fail here, not at runtime. */
     private static Map<String, String> expected() {
@@ -302,7 +304,7 @@ class TuningConfigTest {
             assertEquals(TuningConfig.Rarities.LEGACY_FORMAT, rarities.format());
             assertEquals("Simple", rarities.rarity("Common", "Glowing"));
             assertEquals("Unique", rarities.rarity("rare", "Glowing"));
-            assertEquals("Elite", rarities.rarity("Legendary", "Sticky"));
+            assertEquals("Elite", rarities.rarity("Legendary", "Cactus"));
             assertEquals("Ultimate", rarities.rarity(" Ultimate ", "Aegis"));
             assertEquals("Legendary", rarities.rarity("Mythical", "Bleed"));
             assertNull(rarities.rarity(null, "Bleed"));
@@ -413,13 +415,13 @@ class TuningConfigTest {
             pinned.merge((String) rarity, 1, Integer::sum);
         }
 
-        assertEquals(160, pinned.values().stream().mapToInt(Integer::intValue).sum(), "every block is pinned");
-        assertEquals(Map.of("Simple", 18, "Unique", 28, "Elite", 42, "Ultimate", 38, "Legendary", 34), pinned);
+        assertEquals(174, pinned.values().stream().mapToInt(Integer::intValue).sum(), "every block is pinned");
+        assertEquals(Map.of("Simple", 33, "Unique", 35, "Elite", 36, "Ultimate", 36, "Legendary", 34), pinned);
 
         // Exactly one Rarity line per block: SnakeYAML would keep the last of a
         // duplicated key and hide a mis-inserted pin.
         final String raw = read("src/main/resources/Enchantments.yml");
-        assertEquals(160, Pattern.compile("(?m)^    Rarity: '").matcher(raw).results().count(),
+        assertEquals(174, Pattern.compile("(?m)^    Rarity: '").matcher(raw).results().count(),
                 "one Rarity line per block");
         assertFalse(raw.contains("@KEEP@"), "the migration must leave no marker behind");
 
@@ -433,7 +435,14 @@ class TuningConfigTest {
         assertEquals("sniper", displayWord(sniper.get("Name")), "the Sniper key is the headshot enchant");
         final Map<?, ?> poisonShot = assertInstanceOf(Map.class, enchantments().get("Poison Shot"), "Poison Shot");
         assertEquals("poison shot", displayWord(poisonShot.get("Name")), "the poison enchant keeps its display name");
-        assertEquals("Ultimate", poisonShot.get("Rarity"));
+        assertEquals("Elite", poisonShot.get("Rarity"));
+        assertEquals(List.of("Elite"), poisonShot.get("Categories"));
+
+        // The tier swap: Venom is the Ultimate burst and Poison Shot the Elite
+        // over-time, each matching its own single category.
+        final Map<?, ?> venom = assertInstanceOf(Map.class, enchantments().get("Venom"), "Venom");
+        assertEquals("Ultimate", venom.get("Rarity"));
+        assertEquals(List.of("Ultimate"), venom.get("Categories"));
 
         final Map<?, ?> bleed = assertInstanceOf(Map.class, enchantments().get("Bleed"), "Bleed");
         assertEquals(List.of("Elite", "Legendary"), bleed.get("Categories"));

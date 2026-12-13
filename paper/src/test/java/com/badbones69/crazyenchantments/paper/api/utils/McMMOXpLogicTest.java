@@ -89,16 +89,15 @@ class McMMOXpLogicTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"MINING,PICKAXE", "WOODCUTTING,AXE", "HERBALISM,HOE", "EXCAVATION,SHOVEL", "FISHING,ROD"})
-    void everySkillingSkillHasAGatheringToolItsEnchantTypeAccepts(String skill, String tool) throws IOException {
+    @CsvSource({"MINING,PICKAXE,true", "WOODCUTTING,AXE,true", "EXCAVATION,SHOVEL,true", "HERBALISM,HOE,false", "FISHING,ROD,false"})
+    void skillingSkillEligibilityIsSeparateFromTheItemThatCarriesIt(String skill, String tool, boolean allowed) throws IOException {
         final Map<?, ?> types = types();
         final String type = skillingType();
         final List<String> tools = enchantableItems(types, type);
 
         assertTrue(McMMOXpLogic.isSkillingSkill(skill));
         assertFalse(McMMOXpLogic.isTrainingSkill(skill));
-        assertTrue(tools.stream().anyMatch(material -> material.endsWith("_" + tool)),
-                () -> skill + " gathers with a " + tool + ", which " + type + " must accept: " + tools);
+        assertEquals(allowed, tools.stream().anyMatch(material -> material.endsWith("_" + tool)), tool);
     }
 
     @ParameterizedTest
@@ -114,6 +113,20 @@ class McMMOXpLogicTest {
                 () -> skill + " fights with a " + weapon + ", which " + type + " must accept: " + weapons);
     }
 
+    @Test
+    void trainingWeaponFilterAndShippedTypeAgree() throws IOException {
+        final List<String> allowed = enchantableItems(types(), trainingType());
+        for (String material : List.of("WOODEN_SWORD", "COPPER_SWORD", "NETHERITE_SWORD", "WOODEN_AXE", "COPPER_AXE", "NETHERITE_AXE", "BOW")) {
+            assertTrue(McMMOXpLogic.isTrainingWeapon(material));
+            assertTrue(allowed.contains(material));
+        }
+        for (String material : List.of("CROSSBOW", "TRIDENT", "MACE", "IRON_PICKAXE", "AIR")) {
+            assertFalse(McMMOXpLogic.isTrainingWeapon(material));
+            assertFalse(allowed.contains(material));
+        }
+        assertTrue(Files.readString(LISTENER).contains("!McMMOXpLogic.isTrainingWeapon(item.getType().name())"));
+    }
+
     @ParameterizedTest
     @CsvSource({"6,0,10,6", "0,6,10,6", "0,0,10,0", "-2,0,10,0", "4,7,10,7", "7,4,10,7",
             "9,0,4,4", "0,9,4,4", "9,11,0,0", "9,11,-1,0"})
@@ -125,7 +138,9 @@ class McMMOXpLogicTest {
     void emptyAndWrongTypeItemsCannotContributeEvenIfTheyHaveEnchantData() throws IOException {
         final String listener = Files.readString(LISTENER);
         assertTrue(listener.contains("heldLevel(levelInHand(key, mainHand), levelInHand(key, offHand), key.getMaxLevel())"));
-        assertTrue(Pattern.compile("if \\(item == null \\|\\| item\\.isEmpty\\(\\) \\|\\| !key\\.canEnchantItem\\(item\\)\\) return 0;\\s*(?://[^\\r\\n]*\\s*)?"
+        assertTrue(Pattern.compile("if \\(item == null \\|\\| item\\.isEmpty\\(\\) \\|\\| !key\\.canEnchantItem\\(item\\)\\) return 0;\\s*"
+                + "if \\(key == CEnchantments\\.SKILLING\\.getEnchantment\\(\\) && !EnchantMaterialRules\\.isTool\\(item\\.getType\\(\\)\\)\\) return 0;\\s*"
+                + "if \\(key == CEnchantments\\.TRAINING\\.getEnchantment\\(\\) && !McMMOXpLogic\\.isTrainingWeapon\\(item\\.getType\\(\\)\\.name\\(\\)\\)\\) return 0;\\s*(?://[^\\r\\n]*\\s*)?"
                 + "return this\\.books\\.getEnchantments\\(item\\)\\.getOrDefault\\(key, 0\\);").matcher(listener).find());
     }
 
@@ -201,18 +216,8 @@ class McMMOXpLogicTest {
         assertTrue(listener.contains("bonusPercent(training, trainingLevel, tuning.trainingPerLevelPp())"));
     }
 
-    @Test
-    void fishingRodCanCarrySkillingAndFishingIsAQualifyingSkill() throws IOException {
-        final String type = skillingType();
-        final List<String> tools = enchantableItems(types(), type);
-
-        assertTrue(tools.contains("FISHING_ROD"),
-                () -> "Skilling is declared on " + type + ", which must accept a FISHING_ROD: " + tools);
-        assertTrue(McMMOXpLogic.isSkillingSkill("FISHING"));
-    }
-
     @ParameterizedTest
-    @CsvSource({"Skilling,Tool", "Training,Weapons"})
+    @CsvSource({"Skilling,Tool", "Training,Sword-Axe-and-Bow"})
     void registryAndConfigAgreeOnAlwaysOnRareLevelTenEnchants(String name, String type) throws IOException {
         final Path resources = MODULE.resolve("src/main/resources");
         final Map<?, ?> yaml = new Yaml().load(Files.readString(resources.resolve("Enchantments.yml")));
