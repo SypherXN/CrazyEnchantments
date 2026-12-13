@@ -2057,7 +2057,7 @@ Enchantments:
     MaxPower: 6
     Enchantment-Type: 'PickAxe'
     Info:
-      Name: '&e&lVein Miner &7(&bI-VI&7)'
+      Name: '&e&lVein Miner &7(&bI-&bVI&7)'
       Description:
         - '&7Mining ore also breaks ore blocks'
         - '&7that share a face. Higher levels reach'
@@ -2414,7 +2414,7 @@ Enchantments:
       Base: 10
       Increase: 5
     Info:
-      Name: '&e&lCrouch &7(&bI-III&7)'
+      Name: '&e&lCrouch &7(&bI-&bIII&7)'
       Description:
         - '&7While sneaking, a direct'
         - '&7enemy hit can be reduced.'
@@ -2508,7 +2508,7 @@ Enchantments:
     MaxPower: 5
     Enchantment-Type: 'Sword'
     Info:
-      Name: '&e&lCharge &7(&bI-V&7)'
+      Name: '&e&lCharge &7(&bI-&bV&7)'
       Description:
         - '&7Killing a player grants you and'
         - '&7nearby allies &cSpeed II&7 for &c10 seconds&7.'
@@ -2556,7 +2556,7 @@ Enchantments:
       Base: 10
       Increase: 5
     Info:
-      Name: '&e&lBattle Cry &7(&bI-V&7)'
+      Name: '&e&lBattle Cry &7(&bI-&bV&7)'
       Description:
         - '&7Hits can fling nearby non-allied'
         - '&7entities away from you, with a'
@@ -2608,7 +2608,7 @@ Enchantments:
       Base: 10
       Increase: 5
     Info:
-      Name: '&e&lFamished &7(&bI-III&7)'
+      Name: '&e&lFamished &7(&bI-&bIII&7)'
       Description:
         - '&7Hits have a chance to give your enemy'
         - '&cHunger II&7 for &c10 seconds&7 by default.'
@@ -2631,7 +2631,7 @@ Enchantments:
       Base: 10
       Increase: 10
     Info:
-      Name: '&e&lGreen Thumb &7(&bI-III&7)'
+      Name: '&e&lGreen Thumb &7(&bI-&bIII&7)'
       Description:
         - '&7Right-clicking a young crop can wear'
         - '&7down the hoe without growing the crop.'
@@ -3885,8 +3885,8 @@ Enchantments:
     Info:
       Name: '&e&lAngelic &7(&bI-&bV&7)'
       Description:
-        - '&7Enemy hits can heal you for &a0.5 HP'
-        - '&7per second for &a5 seconds&7.'
+        - '&7Enemy hits can heal you for &c0.5 HP'
+        - '&7per second for &c5 seconds&7.'
         - '&7Cannot refresh while already healing.'
         - '&7Stacking: Pieces improve the odds of one proc; highest level sets the effect.'
         - ''
@@ -3952,9 +3952,9 @@ Enchantments:
     Info:
       Name: '&e&lSpirit Link &7(&bI-&bV&7)'
       Description:
-        - '&7Enemy hits can heal allies within &a6 blocks&7'
-        - '&7for &a1 HP&7 plus &a0.25 HP&7 per level after I.'
-        - '&7Does not heal you. Cooldown: &a2 seconds&7.'
+        - '&7Enemy hits can heal allies within &c6 blocks&7'
+        - '&7for &c1 HP&7 plus &c0.25 HP&7 per level after I.'
+        - '&7Does not heal you. Cooldown: &c2 seconds&7.'
         - '&7Stacking: One eligible armor slot; copies do not stack.'
         - ''
         - '&6Enchantable Items: &aChestplate'
@@ -3978,7 +3978,7 @@ Enchantments:
       Name: '&e&lLifebloom &7(&bI-&bV&7)'
       Description:
         - '&7On death, can fully heal allies'
-        - '&7within &a8 blocks&7.'
+        - '&7within &c8 blocks&7.'
         - '&7Stacking: One eligible armor slot; copies do not stack.'
         - ''
         - '&6Enchantable Items: &aLeggings'

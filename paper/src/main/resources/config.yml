@@ -486,10 +486,10 @@ Categories: #You can make as many different categories as you want
         # diamond_helmet
         Key: ""
       Glowing: false #Is it enchanted
-      Name: '&8&l&nLost&c&l Tier1 &8&l&nBooks' #Name of the item
+      Name: '&8&l&nLost&f&l Common &8&l&nBooks' #Name of the item
       Lore: #Lore on the item
         - '&7These are lost books that are'
-        - '&7Said to be &c&lTier1 &7Enchantment books.'
+        - '&7Said to be &f&lCommon &7Enchantment books.'
         - '&7But no one has tried to clean the books yet.'
         - '&7Will you be the one to clean the books?'
         - ''
@@ -539,10 +539,10 @@ Categories: #You can make as many different categories as you want
         # diamond_helmet
         Key: ""
       Glowing: false
-      Name: '&8&l&nLost&c&l Tier2 &8&l&nBooks'
+      Name: '&8&l&nLost&a&l Unique &8&l&nBooks'
       Lore:
         - '&7These are lost books that are'
-        - '&7Said to be &c&lTier2 &7Enchantment books.'
+        - '&7Said to be &a&lUnique &7Enchantment books.'
         - '&7But no one has tried to clean the books yet.'
         - '&7Will you be the one to clean the books?'
         - ''
@@ -592,10 +592,10 @@ Categories: #You can make as many different categories as you want
         # diamond_helmet
         Key: ""
       Glowing: false
-      Name: '&8&l&nLost&c&l Tier3 &8&l&nBooks'
+      Name: '&8&l&nLost&b&l Elite &8&l&nBooks'
       Lore:
         - '&7These are lost books that are'
-        - '&7Said to be &c&lTier3 &7Enchantment books.'
+        - '&7Said to be &b&lElite &7Enchantment books.'
         - '&7But no one has tried to clean the books yet.'
         - '&7Will you be the one to clean the books?'
         - ''
@@ -645,10 +645,10 @@ Categories: #You can make as many different categories as you want
         # diamond_helmet
         Key: ""
       Glowing: false
-      Name: '&8&l&nLost&c&l Tier 10 &8&l&nBooks'
+      Name: '&8&l&nLost&6&l Legendary &8&l&nBooks'
       Lore:
         - '&7These are lost books that are'
-        - '&7Said to be &c&lTier 10 &7Enchantment books.'
+        - '&7Said to be &6&lLegendary &7Enchantment books.'
         - '&7But no one has tried to clean the books yet.'
         - '&7Will you be the one to clean the books?'
         - ''
@@ -698,10 +698,10 @@ Categories: #You can make as many different categories as you want
         # diamond_helmet
         Key: ""
       Glowing: false
-      Name: '&8&l&nLost&6&l Ultimate &8&l&nBooks'
+      Name: '&8&l&nLost&e&l Ultimate &8&l&nBooks'
       Lore:
         - '&7These are lost books that are'
-        - '&7Said to be &6&lUltimate &7Enchantment books.'
+        - '&7Said to be &e&lUltimate &7Enchantment books.'
         - '&7But no one has tried to clean the books yet.'
         - '&7Will you be the one to clean the books?'
         - ''
